@@ -5,10 +5,9 @@ Uses **Direct2D/DirectWrite** for hardware-accelerated rendering.
 The document is converted directly to a `litehtml` tree by `litedocx.dll`
 and rendered via a modular Direct2D pipeline.
 
-Current state: `main_full` — full-featured viewer with background rendering,
-layout cache, inline caret editing, and OOXML paragraph editor.
+Current state: full-featured viewer with background rendering, layout cache, inline caret editing, and OOXML paragraph editor.
 
-## Architecture (current `main_full` branch)
+## Architecture
 
 ```
 maind2dv.c              → Win32 entry point, message loop (unity build), caret input routing
