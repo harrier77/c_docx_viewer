@@ -57,6 +57,7 @@
 #include "viewer_includes/viewer_jobs.c"
 #include "viewer_includes/viewer_render.c"
 #include "viewer_includes/viewer_save.c"
+#include "viewer_includes/viewer_caret.c"
 #include "viewer_includes/viewer_lifecycle.c"
 #include "viewer_includes/viewer_paint.c"
 #include "viewer_includes/viewer_input.c"
@@ -192,10 +193,11 @@ static void handle_edit_applied(EditResult *r)
          * Only clear APPLYING here: never clobber an active HITTEST/EDITOR state. */
         if (g_doc_state == DOC_STATE_APPLYING)
             g_doc_state = DOC_STATE_IDLE;
+        if (r->caret) caret_close();
         free(r);
         return;
     }
-    
+
     if (r->ok)
     {
         DLOG("[EDIT] Applicato con successo, richiedo re-render\n");
@@ -205,11 +207,16 @@ static void handle_edit_applied(EditResult *r)
          * so missing this silently kills double-click editing after the first apply.
          * Keep the WM_APP_EDIT_APPLIED -> handle_edit_applied() round-trip intact. */
         g_doc_state = DOC_STATE_IDLE;
-        ld_invalidate_font_cache(g_doc);
+        /* FASE 1: ld_invalidate_font_cache() era superfluo. Serve solo quando
+         * cambia lo zoom (dimensione dei font); un edit non cambia ne' zoom ne'
+         * larghezza di layout e le API di edit litedocx ricostruiscono gia'
+         * la render tree. Chiamarlo faceva eseguire a ld_render() un secondo
+         * clear_font_cache + rebuild_render_tree() completo. */
         ld_clear_page_cache(g_doc);
-        g_layout_complete = 0;
-        g_last_rendered_page = -1;
-        g_first_rendered_page = -1;
+        /* FASE 1: non azzerare qui lo stato di paginazione: on_render_done()
+         * ricalcola page_count e g_last_rendered_page dai valori reali dopo il
+         * render. g_layout_complete resta 1, cosi' hit-test e scroll non
+         * ripartono dall'inizio durante il rilayout. */
         if (g_layout_cache)
         {
             layout_cache_invalidate(g_layout_cache);
@@ -217,12 +224,21 @@ static void handle_edit_applied(EditResult *r)
             DLOG("[EDIT] Re-registering layout cache callbacks\n");
             ld_set_layout_cache_callbacks(g_doc, &g_cache_ops, g_layout_cache);
         }
-        request_render(layout_content_width());
+        if (r->caret)
+        {
+            /* Commit del caret: il ri-ancora avverra' in on_render_done. */
+            g_layout_epoch++;
+            g_caret_reanchor = 1;
+        }
+        /* FASE 1: job dedicato al paragrafo modificato; per ora esegue ancora
+         * un ld_render() completo, ma para_index arriva fino al worker. */
+        request_paragraph_relayout(r->para_index);
     }
     else
     {
         DLOG("[EDIT] Errore applicazione: %s\n", r->error);
         g_doc_state = DOC_STATE_IDLE;
+        if (r->caret) caret_close();
         {
             RECT rc = { 0, TOOLBAR_HEIGHT, LAY->cw, LAY->ch };
             InvalidateRect(g_hwnd, &rc, FALSE);
@@ -243,6 +259,32 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_PAINT:
         viewer_paint(hwnd);
+        break;
+
+    /* ---- Caret inline: click singolo apre/chiude il caret, tastiera
+     * modifica il testo con preview immediata e commit dopo il debounce. ---- */
+    case WM_LBUTTONDOWN:
+        return viewer_on_lbuttondown(hwnd, lp);
+
+    case WM_KEYDOWN:
+        if (g_caret_active) {
+            caret_on_key((int)wp);
+            return 0;
+        }
+        break;
+
+    case WM_CHAR:
+        if (g_caret_active) {
+            caret_on_wchar((WCHAR)wp);
+            return 0;
+        }
+        break;
+
+    case WM_TIMER:
+        if (wp == LD_CARET_TIMER_ID) {
+            caret_on_timer();
+            return 0;
+        }
         break;
 
     /* ---- Pan con tasto centrale (o trascinamento col tasto destro non
@@ -280,6 +322,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
      * FIX: senza CS_DBLCLKS nella window class, WM_LBUTTONDBLCLK non veniva mai generato. */
     case WM_LBUTTONDBLCLK: {
         DLOG("[DBLCLK] WM_LBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n", g_doc, g_doc_state);
+        /* Il doppio click apre l'editor OOXML: chiude prima l'eventuale caret. */
+        caret_close();
         if (g_doc && g_doc_state == DOC_STATE_IDLE) {
             int screen_x = (short)LOWORD(lp);
             int screen_y = (short)HIWORD(lp);
@@ -409,7 +453,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     layout_init(900, 700);
 
     hwnd = CreateWindowExW(0, L"D2DViewClass", L"d2dview",
-                           WS_OVERLAPPEDWINDOW | WS_VSCROLL,
+                           WS_OVERLAPPEDWINDOW | WS_VSCROLL | WS_CLIPCHILDREN,
                            CW_USEDEFAULT, CW_USEDEFAULT, LAY->cw, LAY->ch,
                            NULL, menu, inst, NULL);
     if (!hwnd) return 1;

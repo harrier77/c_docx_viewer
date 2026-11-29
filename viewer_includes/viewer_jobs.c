@@ -45,6 +45,35 @@ static Job *dequeue_job(void)
     return j;
 }
 
+/* Estrazione della layout cache: DEVE girare sul worker. ld_extract_layout
+ * attraversa il render tree e usa la font cache globale, entrambi di
+ * proprieta' del worker; farlo dal thread UI (on_render_done) correva con
+ * il job successivo e corrompeva la heap (crash in ld_paragraph_set_text).
+ * Durante l'estrazione g_render_busy=1, quindi UI/paint non leggono la
+ * cache; il flag valid viene settato qui e il ri-ancora del caret avviene
+ * in on_render_done sul thread UI. */
+static void worker_extract_layout(void *doc, int content_w)
+{
+    if (g_shutdown || !doc)
+        return;
+    if (!g_layout_cache)
+        g_layout_cache = layout_cache_create();
+    if (!g_layout_cache)
+        return;
+    layout_cache_invalidate(g_layout_cache);
+    layout_cache_set_layout_params(g_layout_cache,
+        content_w,
+        LAY->page_w - 2 * LAYOUT_VISUAL_PADDING_X,
+        LAYOUT_VISUAL_PADDING_X,
+        LAYOUT_VISUAL_MARGIN_Y);
+    ld_set_layout_cache_callbacks(doc, &g_cache_ops, g_layout_cache);
+    ld_extract_layout(doc);
+    /* Senza questo aggiornamento la cache resta valida ma con size=0x0. */
+    layout_cache_update_bounds(g_layout_cache);
+    g_layout_cache->valid = 1;
+    DLOG("[RENDER] worker_extract_layout done (w=%d)\n", content_w);
+}
+
 static void enqueue_destroy(void *doc)
 {
     Job *j;
@@ -134,6 +163,9 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                 g_tw_fast_ok = g_tw_fallback = g_tw_no_face = 0;
 #endif
             }
+            /* La layout cache per il caret va popolata sul worker (vedi
+             * worker_extract_layout); ld_render non la aggiorna. */
+            worker_extract_layout(j->doc, j->content_w);
             LOG_JOB(JOB_RENDER, "ld_render done, posting WM_APP_RENDER_DONE");
             if (!g_shutdown)
                 PostMessageA(j->hwnd, WM_APP_RENDER_DONE,
@@ -148,7 +180,26 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                     ld_render_range(j->doc, p, j->viewport_h, j->content_w);
                 }
             }
+            worker_extract_layout(j->doc, j->content_w);
             LOG_JOB(JOB_RENDER_RANGE, "ld_render_range done, posting WM_APP_RENDER_DONE");
+            if (!g_shutdown)
+                PostMessageA(j->hwnd, WM_APP_RENDER_DONE,
+                             (WPARAM)j->content_w, (LPARAM)j->doc);
+            break;
+
+        case JOB_RELAYOUT_PARAGRAPH:
+            /* FASE 1: identico a JOB_RENDER.  Il job dedicato esiste solo per
+             * trasportare para_index al worker: le fasi successive sostituiranno
+             * ld_render() con il rilayout del solo paragrafo. */
+            LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "start ld_render (paragraph relayout - Fase 1)");
+            if (j->doc && !g_shutdown)
+            {
+                DLOG("[REL_JOB] para=%d content_w=%d full ld_render (Fase 1)\n",
+                        j->para_index, j->content_w);
+                ld_render(j->doc, j->content_w);
+            }
+            worker_extract_layout(j->doc, j->content_w);
+            LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "ld_render done, posting WM_APP_RENDER_DONE");
             if (!g_shutdown)
                 PostMessageA(j->hwnd, WM_APP_RENDER_DONE,
                              (WPARAM)j->content_w, (LPARAM)j->doc);
@@ -263,9 +314,9 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                 }
                 else if (j->text)
                 {
-                    DLOG("[TEXT][WORKER-APPLY] calling ld_paragraph_set_text\n");
-                    ok = ld_paragraph_set_text(j->doc, j->para_index, j->text);
-                    DLOG("[TEXT][WORKER-APPLY] ld_paragraph_set_text returned ok=%d\n", ok);
+                    DLOG("[TEXT][WORKER-APPLY] calling ld_paragraph_replace_text\n");
+                    ok = ld_paragraph_replace_text(j->doc, j->para_index, j->text);
+                    DLOG("[TEXT][WORKER-APPLY] ld_paragraph_replace_text returned ok=%d\n", ok);
                 }
             }
             else
@@ -277,7 +328,9 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                 r->doc = j->doc;
                 r->gen = j->gen;
                 r->token = j->token;
+                r->para_index = j->para_index;
                 r->ok = ok;
+                r->caret = j->caret;
                 if (!ok)
                 {
                     const char *err = ld_last_error();

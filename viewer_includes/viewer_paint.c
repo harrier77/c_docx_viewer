@@ -101,9 +101,19 @@ static void viewer_paint(HWND hwnd)
      * logica che copre il viewport e' piu' grande quando zoom < 1. */
     DLOG("[PAINT] calling document_draw g_doc=%p g_doc_h=%d g_render_busy=%d clip_scale=%.2f\n",
             g_doc, g_doc_h, g_render_busy, g_zoom > 0.0f ? 1.0f / g_zoom : 1.0f);
-    document_draw(g_doc, g_renderer, g_doc_h, g_render_busy,
+    /* Durante un apply (editor o caret) il worker sta mutando il DOM:
+     * chiamare ld_draw ora leggerebbe un albero a meta' (garbage/crash).
+     * Si mostra la pagina bianca finche' il render successivo non e' pronto. */
+    document_draw(g_doc, g_renderer, g_doc_h,
+                  g_render_busy || g_doc_state == DOC_STATE_APPLYING,
                   g_zoom > 0.0f ? 1.0f / g_zoom : 1.0f);
     DLOG("[PAINT] document_draw returned\n");
+
+    /* Overlay del caret: disegnato con lo stesso renderer D2D della pagina,
+     * prima di Present, cosi' l'anteprima del run modificato usa la stessa
+     * baseline DirectWrite del documento (il vecchio overlay GDI la
+     * spostava di pochi pixel verso l'alto). */
+    caret_draw(g_renderer);
 
     DLOG("[PAINT] calling Present...\n");
     g_renderer->vtbl->Present(g_renderer, hdc, LAY->cw, LAY->ch);
