@@ -2833,6 +2833,8 @@ int ld_paragraph_set_text(void* doc, int index, const char* text)
     return 0;
 }
 
+static bool replace_nth_paragraph(std::string& xml, int n, const std::string& replacement);
+
 int ld_paragraph_replace_text(void* doc, int index, const char* text)
 {
     auto* h = static_cast<ld_doc*>(doc);
@@ -2862,12 +2864,29 @@ int ld_paragraph_replace_text(void* doc, int index, const char* text)
         }
 
         para_ooxml[index] = p_xml;
-        h->container->model->dirty = true;
-        if(!rebuild_doc_from_model(h))
+        if (!replace_nth_paragraph(h->container->model->document_xml, index, p_xml))
         {
-            DLOG("[ld_paragraph_replace_text] rebuild failed, falling back to set_text\n");
+            DLOG("[ld_paragraph_replace_text] replace_nth_paragraph failed, falling back to set_text\n");
             return ld_paragraph_set_text(doc, index, text);
         }
+        h->container->model->dirty = false;
+
+        // Rebuild litehtml document from updated XML
+        h->container->text_width_cache.reset_stats();
+        litedocx::DocxBuilder builder(*h->container->model, h->container);
+        litehtml::document::ptr new_doc = builder.build();
+        if (!new_doc)
+        {
+            DLOG("[ld_paragraph_replace_text] build failed, falling back to set_text\n");
+            return ld_paragraph_set_text(doc, index, text);
+        }
+        h->doc = new_doc;
+        h->container->doc = new_doc;
+        extract_paragraph_ooxml(*h->container->model);
+        h->m_page_heights.clear();
+        h->m_page_y_offsets.clear();
+        h->m_last_rendered_page = -1;
+        h->m_full_layout_done = false;
         return 1;
     }
     catch(const std::exception& ex)
@@ -2977,6 +2996,29 @@ int ld_paragraph_get_ooxml(void* doc, int index, char** out_xml)
     return 0;
 }
 
+static bool replace_nth_paragraph(std::string& xml, int n, const std::string& replacement)
+{
+    size_t pos = 0;
+    int count = 0;
+    while (true)
+    {
+        size_t start = xml.find("<w:p", pos);
+        if (start == std::string::npos) break;
+        size_t end = xml.find("</w:p>", start);
+        if (end == std::string::npos) break;
+        end += 6; // include </w:p>
+        if (count == n)
+        {
+            xml.replace(start, end - start, replacement);
+            return true;
+        }
+        pos = end;
+        ++count;
+        if (count > 100000) break;
+    }
+    return false;
+}
+
 int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)
 {
     auto* h = static_cast<ld_doc*>(doc);
@@ -2991,24 +3033,12 @@ int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)
         if (index >= 0 && index < (int)para_ooxml.size())
         {
             para_ooxml[index] = ooxml;
-            h->container->model->dirty = true;
-            
-            // Rebuild document from updated OOXML
-            // 1. Serialize updated document.xml from model
-            LARGE_INTEGER ts0, ts1;
-            QueryPerformanceCounter(&ts0);
-            std::string new_doc_xml = litedocx::serialize_document_xml(*h->container->model);
-            QueryPerformanceCounter(&ts1);
-            TLOG("ld_paragraph_set_ooxml serialize took %.2f ms\n",
-                 (double)(ts1.QuadPart - ts0.QuadPart) * 1000.0 / (double)freq.QuadPart);
-            if (new_doc_xml.empty())
+            if (!replace_nth_paragraph(h->container->model->document_xml, index, ooxml))
             {
-                DLOG("[ld_paragraph_set_ooxml] serialize_document_xml returned empty\n");
+                DLOG("[ld_paragraph_set_ooxml] replace_nth_paragraph failed for idx=%d\n", index);
                 return 0;
             }
-            
-            // 2. Update model's document_xml
-            h->container->model->document_xml = std::move(new_doc_xml);
+            h->container->model->dirty = false;
             
             // 3. Rebuild litehtml document from updated XML
             LARGE_INTEGER tb0, tb1;
@@ -3036,17 +3066,13 @@ int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)
             TLOG("ld_paragraph_set_ooxml old_doc_release took %.2f ms\n",
                  (double)(td1.QuadPart - td0.QuadPart) * 1000.0 / (double)freq.QuadPart);
             
-            // 5. Re-extract paragraph OOXML only if ooxml may contain multiple paragraphs
-            if (std::strstr(ooxml, "</w:p>") != nullptr &&
-                std::strstr(std::strstr(ooxml, "</w:p>") + 6, "</w:p>") != nullptr)
-            {
-                LARGE_INTEGER te0, te1;
-                QueryPerformanceCounter(&te0);
-                extract_paragraph_ooxml(*h->container->model);
-                QueryPerformanceCounter(&te1);
-                TLOG("ld_paragraph_set_ooxml extract took %.2f ms\n",
-                     (double)(te1.QuadPart - te0.QuadPart) * 1000.0 / (double)freq.QuadPart);
-            }
+            // 5. Refresh paragraph OOXML cache (indices may have shifted).
+            LARGE_INTEGER te0, te1;
+            QueryPerformanceCounter(&te0);
+            extract_paragraph_ooxml(*h->container->model);
+            QueryPerformanceCounter(&te1);
+            TLOG("ld_paragraph_set_ooxml extract took %.2f ms\n",
+                 (double)(te1.QuadPart - te0.QuadPart) * 1000.0 / (double)freq.QuadPart);
             
             // 6. Clear page cache and mark for full re-layout
             h->m_page_heights.clear();
@@ -3080,8 +3106,15 @@ int ld_get_document_xml(void* doc, char** out_xml)
     *out_xml = nullptr;
     try
     {
-        // Serialize the full document.xml from the model
-        std::string xml = litedocx::serialize_document_xml(*h->container->model);
+        // Return the authoritative document.xml (edited in place), preserving
+        // tables and all original blocks. Do not regenerate it from the flat
+        // paragraph list.
+        std::string xml = h->container->model->document_xml;
+        if (xml.compare(0, 5, "<?xml") != 0)
+        {
+            static const char kXmlDecl[] = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+            xml = std::string(kXmlDecl) + xml;
+        }
         if (!xml.empty())
         {
             *out_xml = (char*)malloc(xml.size() + 1);
