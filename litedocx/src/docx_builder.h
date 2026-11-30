@@ -277,6 +277,9 @@ namespace litedocx
          * restituiva 0 elementi e doppio click non trovava nessun paragrafo. */
         int                     m_para_index = 0;
         StyleCache              m_style_cache;
+        // Inherited text color from table style conditional format
+        std::string             m_cell_text_color;
+        bool                    m_has_cell_text_color = false;
         // Reusable buffers for append_text (avoid substr allocations)
         std::string             m_nbsp_buf;
         std::string             m_word_buf;

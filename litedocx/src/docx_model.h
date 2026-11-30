@@ -65,6 +65,12 @@ namespace litedocx
         ParaProps para;
     };
 
+    struct TableCellStyle
+    {
+        std::string shading; // fill RRGGBB or empty
+        RunProps    run;
+    };
+
     struct StyleDef
     {
         std::string id;
@@ -74,6 +80,7 @@ namespace litedocx
         bool        is_default = false;
         RunProps    run;
         ParaProps   para;
+        std::map<std::string, TableCellStyle> table_cond;
     };
 
     struct StyleSheet

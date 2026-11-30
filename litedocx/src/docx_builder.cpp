@@ -688,6 +688,8 @@ namespace litedocx
         RunProps direct;
         parse_run_props(r->child("rPr"), direct);
         RunProps props = resolve_run(m_model, para_props, direct);
+        if(m_has_cell_text_color && !m_cell_text_color.empty())
+            props.color = m_cell_text_color;
 
         const std::string& run_cls = get_run_class(props);
 
@@ -1027,6 +1029,36 @@ namespace litedocx
                     bi.cell_margin_r = get("end");
             }
         }
+        // Table style resolution (tblStyle + tblLook)
+        std::string tbl_style_id;
+        bool first_row = false, last_row = false, first_col = false, last_col = false;
+        bool no_hband = false, no_vband = false;
+        if(pr)
+        {
+            if(const XmlNode* ts = pr->child("tblStyle"))
+                tbl_style_id = ts->attr("w:val");
+            if(const XmlNode* look = pr->child("tblLook"))
+            {
+                try
+                {
+                    int v = std::stoi(look->attr("w:val", "0"), nullptr, 16);
+                    first_row = (v & 0x0020) != 0;
+                    last_row  = (v & 0x0040) != 0;
+                    first_col = (v & 0x0080) != 0;
+                    last_col  = (v & 0x0100) != 0;
+                    no_hband  = (v & 0x0200) != 0;
+                    no_vband  = (v & 0x0400) != 0;
+                }
+                catch(...)
+                {
+                }
+            }
+        }
+        const StyleDef* tbl_style = nullptr;
+        auto tsit = m_model.styles.styles.find(tbl_style_id);
+        if(tsit != m_model.styles.styles.end())
+            tbl_style = &tsit->second;
+
         add_border(table_css, "border-top", bi.outer_top);
         add_border(table_css, "border-left", bi.outer_left);
         add_border(table_css, "border-bottom", bi.outer_bottom);
@@ -1173,6 +1205,35 @@ namespace litedocx
                     if(sum > 0)
                         add_px(css, "width", sum);
                 }
+                // Apply table style conditional shading (background only)
+                if(tbl_style)
+                {
+                    std::string cond_key;
+                    if(first_row && row_index == 0)
+                        cond_key = "firstRow";
+                    else if(last_row && row_index == (int)rows.size() - 1)
+                        cond_key = "lastRow";
+                    else if(first_col && col == 0)
+                        cond_key = "firstCol";
+                    else if(last_col && col == (grid_cols > 0 ? grid_cols - 1 : 0))
+                        cond_key = "lastCol";
+                    else if(!no_hband)
+                        cond_key = ((row_index % 2) == 1) ? "band1Horz" : "band2Horz";
+                    else if(!no_vband)
+                        cond_key = ((col % 2) == 1) ? "band1Vert" : "band2Vert";
+
+                    auto cit = tbl_style->table_cond.find(cond_key);
+                    if(cit != tbl_style->table_cond.end())
+                    {
+                        if(ci.shading.empty() && !cit->second.shading.empty())
+                            ci.shading = cit->second.shading;
+                        if(!cit->second.run.color.empty())
+                        {
+                            m_cell_text_color = cit->second.run.color;
+                            m_has_cell_text_color = true;
+                        }
+                    }
+                }
                 add_color(css, "background-color", ci.shading);
                 int pt = ci.mar_t >= 0 ? ci.mar_t : (bi.cell_margin_t >= 0 ? bi.cell_margin_t : 2);
                 int pl = ci.mar_l >= 0 ? ci.mar_l : (bi.cell_margin_l >= 0 ? bi.cell_margin_l : 5);
@@ -1240,6 +1301,7 @@ namespace litedocx
                 {
                     process_sequence(td, blocks);
                 }
+                m_has_cell_text_color = false;
             }
 
             // Ensure the row covers the full grid: emit empty cells for any remaining columns

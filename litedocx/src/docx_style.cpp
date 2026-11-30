@@ -410,6 +410,25 @@ namespace litedocx
                 st.based_on = based->attr("w:val");
             parse_run_props(sn->child("rPr"), st.run);
             parse_para_props(sn->child("pPr"), st.para);
+            if(st.type == "table")
+            {
+                for(const XmlNode* tsp : sn->children_named("tblStylePr"))
+                {
+                    std::string type = tsp->attr("w:type");
+                    if(type.empty())
+                        continue;
+                    TableCellStyle cs;
+                    if(const XmlNode* tcPr = tsp->child("tcPr"))
+                    {
+                        if(const XmlNode* shd = tcPr->child("shd"))
+                        {
+                            cs.shading = norm_color(shd->attr("w:fill"));
+                        }
+                    }
+                    parse_run_props(tsp->child("rPr"), cs.run);
+                    st.table_cond[type] = cs;
+                }
+            }
             if(st.type == "paragraph" && st.is_default)
             {
                 model.styles.default_para = st.id;
