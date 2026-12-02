@@ -38,6 +38,20 @@ typedef struct Layout
     double pan_rem_y;
 } Layout;
 
+/* Vista indipendente usata dal disegno del documento.
+ * La finestra principale la costruisce dallo stato globale Layout; la
+ * finestra di anteprima ne ha una propria, con scroll e dimensioni separate,
+ * pur disegnando lo stesso documento e la stessa larghezza di pagina. */
+typedef struct DocView
+{
+    int    cw, ch;          /* area client della vista */
+    int    scroll;          /* scroll verticale, px di layout */
+    int    scroll_x;        /* pan orizzontale, px di layout */
+    int    page_w;          /* larghezza pagina non scalata */
+    double page_left_doc;   /* bordo sinistro pagina in coordinate documento */
+    double zoom;            /* scala applicata dal renderer */
+} DocView;
+
 Layout *layout_get(void);
 
 void layout_init(int cw, int ch);
@@ -90,5 +104,14 @@ void layout_update_scrollbars(HWND hwnd, int doc_h);
 void layout_page_rect(int doc_h, RECT *page, RECT *shadow);
 void layout_content_rect(int doc_h, RECT *content);
 void layout_paint_rects(int doc_h, RECT *page, RECT *shadow, RECT *content, RECT *clip);
+
+/* Varianti parametriche: usano una DocView esplicita invece di Layout
+ * globale, cosi' la stessa geometria puo' disegnare la finestra principale
+ * e una seconda finestra (anteprima) con scroll e dimensioni propri. */
+void layout_view_from_global(DocView *view);
+void layout_view_page_rect(const DocView *view, int doc_h, RECT *page, RECT *shadow);
+void layout_view_content_rect(const DocView *view, int doc_h, RECT *content);
+void layout_view_paint_rects(const DocView *view, int doc_h,
+                             RECT *page, RECT *shadow, RECT *content, RECT *clip);
 
 #endif /* LAYOUT_H */

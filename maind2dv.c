@@ -63,6 +63,7 @@
 #include "viewer_includes/viewer_input.c"
 #include "viewer_includes/viewer_commands.c"
 #include "viewer_includes/viewer_editor_ui.c"
+#include "viewer_includes/viewer_preview.c"
 
 /* Handlers per messaggi asincroni (Fase 4) */
 static void handle_hit_result(HitResult *r)
@@ -203,7 +204,7 @@ static void handle_edit_applied(EditResult *r)
         DLOG("[EDIT] Applicato con successo, richiedo re-render\n");
         /* REGRESSION FIX: request_paragraph_apply_xml() sets DOC_STATE_APPLYING.
          * It MUST be cleared here on success too (the error path already did it):
-         * wnd_proc accepts WM_LBUTTONDBLCLK only when g_doc_state == DOC_STATE_IDLE,
+         * wnd_proc accepts WM_RBUTTONDBLCLK only when g_doc_state == DOC_STATE_IDLE,
          * so missing this silently kills double-click editing after the first apply.
          * Keep the WM_APP_EDIT_APPLIED -> handle_edit_applied() round-trip intact. */
         g_doc_state = DOC_STATE_IDLE;
@@ -315,14 +316,29 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         viewer_on_mousewheel(hwnd, wp, lp);
         break;
 
-    /* WM_LBUTTONDBLCLK: doppio click sinistro su paragrafo -> apre editor OOXML.
+    /* WM_LBUTTONDBLCLK: doppio click sinistro -> anteprima modale del documento
+     * completo. L'anteprima riusa il documento gia' caricato e il renderer
+     * Direct2D (nessun RichEdit), con un proprio scroll e una propria finestra. */
+    case WM_LBUTTONDBLCLK: {
+        DLOG("[LDBLCLK] WM_LBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n",
+                g_doc, g_doc_state);
+        caret_close();
+        if (g_doc && g_doc_state == DOC_STATE_IDLE)
+            show_document_preview();
+        else
+            DLOG("[LDBLCLK] IGNORED: g_doc=%p g_doc_state=%d (expected 0=IDLE)\n",
+                    g_doc, g_doc_state);
+        return 0;
+    }
+
+    /* WM_RBUTTONDBLCLK: doppio click destro su paragrafo -> apre editor OOXML.
      * Converte coordinate schermo (pixel) -> coordinate pagina litedocx (layout a zoom 1.0).
      * litedocx riceve visual padding via ld_set_visual_padding(18,6) e il suo hit-test
      * usa coordinate relative alla pagina INCLUSO il visual padding.
-     * FIX: senza CS_DBLCLKS nella window class, WM_LBUTTONDBLCLK non veniva mai generato. */
-    case WM_LBUTTONDBLCLK: {
-        DLOG("[DBLCLK] WM_LBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n", g_doc, g_doc_state);
-        /* Il doppio click apre l'editor OOXML: chiude prima l'eventuale caret. */
+     * FIX: senza CS_DBLCLKS nella window class, WM_RBUTTONDBLCLK non verrebbe mai generato. */
+    case WM_RBUTTONDBLCLK: {
+        DLOG("[RDBLCLK] WM_RBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n", g_doc, g_doc_state);
+        /* Il doppio click destro apre l'editor OOXML: chiude prima l'eventuale caret. */
         caret_close();
         if (g_doc && g_doc_state == DOC_STATE_IDLE) {
             int screen_x = (short)LOWORD(lp);
@@ -339,7 +355,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int page_x = (int)(screen_x * inv_zoom) - rc_page.left;
             int page_y = (int)(screen_y * inv_zoom) - rc_page.top;
             
-            DLOG("[DBLCLK] screen=(%d,%d) page=(%d,%d) zoom=%.2f page_rect=(%ld,%ld)\n",
+            DLOG("[RDBLCLK] screen=(%d,%d) page=(%d,%d) zoom=%.2f page_rect=(%ld,%ld)\n",
                     screen_x, screen_y, page_x, page_y, g_zoom,
                     rc_page.left, rc_page.top);
             
@@ -349,14 +365,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ld_paragraph_hit hit_sync;
             char *text_sync = NULL;
             int got_sync = ld_paragraph_hit_test(g_doc, page_x, page_y, &hit_sync, &text_sync);
-            DLOG("[DBLCLK][SYNC page] got=%d hit.index=%d text=%p\n",
+            DLOG("[RDBLCLK][SYNC page] got=%d hit.index=%d text=%p\n",
                     got_sync, got_sync ? hit_sync.index : -1, text_sync);
             if (text_sync) ld_free_string(text_sync);
             
             int doc_x = page_x - LAYOUT_VISUAL_PADDING_X;
             int doc_y = page_y - LAYOUT_VISUAL_MARGIN_Y;
             int got_sync2 = ld_paragraph_hit_test(g_doc, doc_x, doc_y, &hit_sync, &text_sync);
-            DLOG("[DBLCLK][SYNC page-vpad] got=%d hit.index=%d text=%p\n",
+            DLOG("[RDBLCLK][SYNC page-vpad] got=%d hit.index=%d text=%p\n",
                     got_sync2, got_sync2 ? hit_sync.index : -1, text_sync);
             if (text_sync) ld_free_string(text_sync);
 #endif
@@ -364,7 +380,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* Usa coordinate pagina per l'async (litedocx si aspetta questo) */
             request_hit_test(page_x, page_y);
         } else {
-            DLOG("[DBLCLK] IGNORED: g_doc=%p g_doc_state=%d (expected 0=IDLE)\n", g_doc, g_doc_state);
+            DLOG("[RDBLCLK] IGNORED: g_doc=%p g_doc_state=%d (expected 0=IDLE)\n", g_doc, g_doc_state);
         }
         return 0;
     }
@@ -425,7 +441,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
-    /* CS_DBLCLKS: abilita WM_LBUTTONDBLCLK per doppio click su paragrafo -> editor OOXML. */
+    /* CS_DBLCLKS: abilita i doppi click.
+     * Sinistro -> anteprima del documento; destro -> editor OOXML del paragrafo. */
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = inst;

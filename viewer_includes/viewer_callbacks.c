@@ -7,8 +7,18 @@
 
 #include "layout_cache.h"
 
+/* Renderer della finestra che sta eseguendo la ld_draw corrente.  Il
+ * fallback a g_renderer mantiene il comportamento storico per le chiamate
+ * che non passano da document_draw_view(). */
+static Renderer *cb_draw_renderer(void)
+{
+    Renderer *r = document_active_renderer();
+    return r ? r : g_renderer;
+}
+
 static void cb_draw_text(void *hdc, const char *text, void *font, unsigned rgb, int x, int y, int w, int h)
 {
+    Renderer *r;
     // log_msg("[DRAW_TEXT] text='%s' at (%d,%d) w=%d h=%d\n", text ? text : "NULL", x, y, w, h);
     (void)hdc;
     if (!text || !text[0])
@@ -17,20 +27,23 @@ static void cb_draw_text(void *hdc, const char *text, void *font, unsigned rgb, 
     if (s_text_count++ < 200)
         dbg_log("[TABLE] cb_draw_text text='%.60s' at (%d,%d) size=%dx%d\n", text, x, y, w, h);
     DLOG("[FONT_DRAW] text='%.30s' font=%p at (%d,%d) zoom=%.2f\n", text ? text : "NULL", font, x, y, g_zoom);
-    if (!g_renderer)
+    r = cb_draw_renderer();
+    if (!r)
         return;
-    g_renderer->vtbl->DrawText(g_renderer, text, font,
-                               RGB(GetRValue(rgb), GetGValue(rgb), GetBValue(rgb)),
-                               x, y, w, h);
+    r->vtbl->DrawText(r, text, font,
+                      RGB(GetRValue(rgb), GetGValue(rgb), GetBValue(rgb)),
+                      x, y, w, h);
 }
 
 static void cb_draw_solid_fill(void *hdc, int x, int y, int w, int h, unsigned rgb)
 {
+    Renderer *r;
     (void)hdc;
-    if (!g_renderer)
+    r = cb_draw_renderer();
+    if (!r)
         return;
-    g_renderer->vtbl->FillRect(g_renderer, x, y, w, h,
-                               RGB(GetRValue(rgb), GetGValue(rgb), GetBValue(rgb)));
+    r->vtbl->FillRect(r, x, y, w, h,
+                      RGB(GetRValue(rgb), GetGValue(rgb), GetBValue(rgb)));
 }
 
 static void cb_draw_borders(void *hdc, int x, int y, int w, int h, int left_w, int top_w, int right_w, int bottom_w,
@@ -53,22 +66,24 @@ static void cb_draw_borders(void *hdc, int x, int y, int w, int h, int left_w, i
 static int cb_draw_list_marker(void *target, int x, int y, int w, int h,
                                int marker_type, unsigned rgb, const char *image)
 {
+    Renderer *r;
     COLORREF col;
 
     (void)target;
     (void)image;
 
-    if (!g_renderer)
+    r = cb_draw_renderer();
+    if (!r)
         return 0; /* fallback GDI dentro litedocx */
 
     col = RGB(GetRValue(rgb), GetGValue(rgb), GetBValue(rgb));
     switch (marker_type) {
     case LD_MARKER_SQUARE:
-        g_renderer->vtbl->DrawRect(g_renderer, x, y, w, h, col);
+        r->vtbl->DrawRect(r, x, y, w, h, col);
         return 1;
     case LD_MARKER_DISC:
     case LD_MARKER_CIRCLE:
-        g_renderer->vtbl->DrawEllipse(g_renderer, x, y, w, h, col);
+        r->vtbl->DrawEllipse(r, x, y, w, h, col);
         return 1;
     default:
         /* none / numbered / alpha: nessuna forma da disegnare qui. */
@@ -79,10 +94,12 @@ static int cb_draw_list_marker(void *target, int x, int y, int w, int h,
 static void cb_draw_image_bitmap(void *target, void *native_bitmap,
                                  int src_w, int src_h, int x, int y, int w, int h)
 {
+    Renderer *r;
     (void)target;
-    if (!g_renderer || !native_bitmap)
+    r = cb_draw_renderer();
+    if (!r || !native_bitmap)
         return;
-    g_renderer->vtbl->DrawImage(g_renderer, native_bitmap, src_w, src_h, x, y, w, h);
+    r->vtbl->DrawImage(r, native_bitmap, src_w, src_h, x, y, w, h);
 }
 
 static void cb_set_caption(const char *caption) { /* log_msg("[CB] set_caption: %s\n", caption ? caption : "NULL"); */ }

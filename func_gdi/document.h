@@ -33,4 +33,15 @@ int document_content_width(void);
  * Lascia intatto lo sfondo scrivania: lo riempie il chiamante. */
 void document_draw(void *doc, Renderer *r, int doc_h, int render_busy, float clip_scale);
 
+/* Variante con vista esplicita: usa la geometria di 'view' invece dello
+ * stato globale Layout. Serve alla finestra di anteprima, che ha scroll e
+ * dimensioni proprie ma disegna lo stesso documento. */
+void document_draw_view(void *doc, Renderer *r, const DocView *view, int doc_h,
+                        int render_busy, float clip_scale);
+
+/* Renderer attivo durante l'ultima ld_draw(). Le callback litedocx lo usano
+ * per indirizzare il disegno al renderer della finestra corrente (principale
+ * o anteprima) invece del solo g_renderer globale. */
+Renderer *document_active_renderer(void);
+
 #endif /* DOCUMENT_H */

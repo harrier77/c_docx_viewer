@@ -267,13 +267,31 @@ void layout_zoom_at(double new_zoom, int cursor_x, int cursor_y, int doc_h)
     g_layout.page_left_doc = (new_page_scr_left + g_layout.scroll_x) / new_zoom;
 }
 
-void layout_page_rect(int doc_h, RECT *page, RECT *shadow)
+void layout_view_from_global(DocView *view)
 {
-    int pt = PAGE_TOP_GAP - g_layout.scroll;
-    int pw = (int)(g_layout.page_w * g_layout.zoom);
-    int px = (int)(g_layout.page_left_doc * g_layout.zoom) - g_layout.scroll_x;
-    int py = pt;
-    int ph = (int)((doc_h + 120) * g_layout.zoom);
+    if (!view)
+        return;
+    view->cw = g_layout.cw;
+    view->ch = g_layout.ch;
+    view->scroll = g_layout.scroll;
+    view->scroll_x = g_layout.scroll_x;
+    view->page_w = g_layout.page_w;
+    view->page_left_doc = g_layout.page_left_doc;
+    view->zoom = g_layout.zoom;
+}
+
+void layout_view_page_rect(const DocView *view, int doc_h, RECT *page, RECT *shadow)
+{
+    int pt, pw, px, py, ph;
+
+    if (!view)
+        return;
+
+    pt = PAGE_TOP_GAP - view->scroll;
+    pw = (int)(view->page_w * view->zoom);
+    px = (int)(view->page_left_doc * view->zoom) - view->scroll_x;
+    py = pt;
+    ph = (int)((doc_h + 120) * view->zoom);
 
     if (page) {
         page->left = px;
@@ -289,26 +307,26 @@ void layout_page_rect(int doc_h, RECT *page, RECT *shadow)
     }
 }
 
-void layout_content_rect(int doc_h, RECT *content)
+void layout_view_content_rect(const DocView *view, int doc_h, RECT *content)
 {
     int pt, pw, px, py, ph;
     double k, dz;
     int page_margin_x, page_margin_y, content_w;
 
-    if (!content)
+    if (!view || !content)
         return;
 
-    pt = PAGE_TOP_GAP - g_layout.scroll;
-    pw = (int)(g_layout.page_w * g_layout.zoom);
-    px = (int)(g_layout.page_left_doc * g_layout.zoom) - g_layout.scroll_x;
+    pt = PAGE_TOP_GAP - view->scroll;
+    pw = (int)(view->page_w * view->zoom);
+    px = (int)(view->page_left_doc * view->zoom) - view->scroll_x;
     py = pt;
-    ph = (int)((doc_h + 120) * g_layout.zoom);
+    ph = (int)((doc_h + 120) * view->zoom);
 
     /* Margini interni pagina: dipendenza non lineare dallo zoom (come prima). */
-    dz = g_layout.zoom - 1.0;
+    dz = view->zoom - 1.0;
     k = 1.0 + 1.18 * dz + 0.09 * dz * dz;
-    page_margin_x = (int)(LAYOUT_VISUAL_PADDING_X * (g_layout.zoom * k) + 1.1);
-    page_margin_y = (int)(LAYOUT_VISUAL_MARGIN_Y * (g_layout.zoom * 0.2));
+    page_margin_x = (int)(LAYOUT_VISUAL_PADDING_X * (view->zoom * k) + 1.1);
+    page_margin_y = (int)(LAYOUT_VISUAL_MARGIN_Y * (view->zoom * 0.2));
     content_w = pw - 2 * page_margin_x;
 
     content->left = px + page_margin_x;
@@ -317,16 +335,21 @@ void layout_content_rect(int doc_h, RECT *content)
     content->bottom = content->top + ph;
 }
 
-void layout_paint_rects(int doc_h, RECT *page, RECT *shadow, RECT *content, RECT *clip)
+void layout_view_paint_rects(const DocView *view, int doc_h,
+                             RECT *page, RECT *shadow, RECT *content, RECT *clip)
 {
     RECT viewport;
+
+    if (!view)
+        return;
+
     viewport.left = 0;
     viewport.top = 0;
-    viewport.right = g_layout.cw;
-    viewport.bottom = g_layout.ch;
+    viewport.right = view->cw;
+    viewport.bottom = view->ch;
 
-    layout_page_rect(doc_h, page, shadow);
-    layout_content_rect(doc_h, content);
+    layout_view_page_rect(view, doc_h, page, shadow);
+    layout_view_content_rect(view, doc_h, content);
 
     if (clip) {
         if (!IntersectRect(clip, content, &viewport)) {
@@ -336,4 +359,25 @@ void layout_paint_rects(int doc_h, RECT *page, RECT *shadow, RECT *content, RECT
             clip->bottom = 0;
         }
     }
+}
+
+void layout_page_rect(int doc_h, RECT *page, RECT *shadow)
+{
+    DocView view;
+    layout_view_from_global(&view);
+    layout_view_page_rect(&view, doc_h, page, shadow);
+}
+
+void layout_content_rect(int doc_h, RECT *content)
+{
+    DocView view;
+    layout_view_from_global(&view);
+    layout_view_content_rect(&view, doc_h, content);
+}
+
+void layout_paint_rects(int doc_h, RECT *page, RECT *shadow, RECT *content, RECT *clip)
+{
+    DocView view;
+    layout_view_from_global(&view);
+    layout_view_paint_rects(&view, doc_h, page, shadow, content, clip);
 }
