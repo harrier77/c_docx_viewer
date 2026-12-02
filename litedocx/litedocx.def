@@ -29,6 +29,8 @@ EXPORTS
     ld_set_layout_cache_callbacks
     ld_extract_layout
     ld_paragraph_hit_test
+    ld_paragraph_box
+    ld_page_top_left
     ld_run_hit_test
     ld_paragraph_get_text
     ld_paragraph_set_text

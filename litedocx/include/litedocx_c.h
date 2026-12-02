@@ -367,6 +367,15 @@ int ld_paragraph_set_text(void* doc, int index, const char* text);
  * Returns 1 on success, 0 on invalid index or failure. */
 int ld_paragraph_replace_text(void* doc, int index, const char* text);
 
+/* Ritorna il box del paragrafo 'index' (coordinate documento/layout). 0 se non valido. */
+int ld_paragraph_box(void* doc, int index, int* x, int* y, int* w, int* h);
+
+/* Top-left della pagina (root) nello stesso spazio di ld_paragraph_box.
+ * Permette al chiamante di ridisegnare SOLO il box del paragrafo usando la
+ * formula ld_draw(doc, hdc, x, y, cx, cy, cw, ch): offset = top-left pagina,
+ * clip = [box_x, box_y, box_w, box_h] in coordinate documento. */
+int ld_page_top_left(void* doc, int* x, int* y);
+
 /* Return the paragraph's inner HTML (litehtml DOM) as UTF-8 string.
  * The caller must free it with ld_free_string().  Returns NULL if the index
  * is invalid or the paragraph cache is not valid yet. */

@@ -65,6 +65,11 @@
 #include "viewer_includes/viewer_editor_ui.c"
 #include "viewer_includes/viewer_preview.c"
 
+/* Prototipi delle funzioni usate dagli handler asincroni (definite nei
+ * moduli viewer_*.c inclusi sopra; dichiarate qui per visibilita'). */
+void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview);
+void show_document_preview(int para_index);
+
 /* Handlers per messaggi asincroni (Fase 4) */
 static void handle_hit_result(HitResult *r)
 {
@@ -89,6 +94,18 @@ static void handle_hit_result(HitResult *r)
     if (g_doc_state == DOC_STATE_HITTEST)
         g_doc_state = DOC_STATE_IDLE;
     
+    if (r->is_preview)
+    {
+        /* Anteprima (doppio click sinistro): la modale ridisegna da zero il
+         * paragrafo individuato (o il documento completo se non c'era hit). */
+        DLOG("[HIT][PREVIEW] hit=%d index=%d\n", r->hit, r->index);
+        if (r->text) ld_free_string(r->text);
+        int para_index = (r->hit && r->index >= 0) ? r->index : -1;
+        show_document_preview(para_index);
+        free(r);
+        return;
+    }
+
     if (r->hit && r->index >= 0)
     {
         DLOG("[HIT] hit para=%d, calling begin_paragraph_edit_at_index\n", r->index);
@@ -316,15 +333,43 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         viewer_on_mousewheel(hwnd, wp, lp);
         break;
 
-    /* WM_LBUTTONDBLCLK: doppio click sinistro -> anteprima modale del documento
-     * completo. L'anteprima riusa il documento gia' caricato e il renderer
-     * Direct2D (nessun RichEdit), con un proprio scroll e una propria finestra. */
+    /* WM_LBUTTONDBLCLK: doppio click sinistro -> anteprima modale del documento.
+     * L'anteprima riusa il documento gia' caricato e il renderer Direct2D
+     * (nessun RichEdit), con un proprio scroll e una propria finestra.
+     * Usa lo STESSO sistema del doppio click destro: il paragrafo viene
+     * identificato via hit-test ASINCRONO (request_hit_test -> worker ->
+     * WM_APP_HIT_RESULT), e la modale si apre con il paragrafo individuato
+     * (o, senza hit, con il documento completo). */
     case WM_LBUTTONDBLCLK: {
         DLOG("[LDBLCLK] WM_LBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n",
                 g_doc, g_doc_state);
         caret_close();
-        if (g_doc && g_doc_state == DOC_STATE_IDLE)
-            show_document_preview();
+        if (g_doc && g_doc_state == DOC_STATE_IDLE) {
+            /* Converte coordinate schermo -> coordinate pagina litedocx
+             * (layout a zoom 1.0, incluso il visual padding 18,6). Identica
+             * procedura di RBUTTONDBLCLK. */
+            int screen_x = (short)LOWORD(lp);
+            int screen_y = (short)HIWORD(lp);
+
+            sync_view_scale();
+
+            RECT rc_page, rc_shadow;
+            layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
+
+            double inv_zoom = (g_zoom > 0.0f) ? (1.0 / g_zoom) : 1.0;
+            int page_x = (int)(screen_x * inv_zoom) - rc_page.left;
+            int page_y = (int)(screen_y * inv_zoom) - rc_page.top;
+
+            DLOG("[LDBLCLK] screen=(%d,%d) page=(%d,%d) zoom=%.2f page_rect=(%ld,%ld)\n",
+                    screen_x, screen_y, page_x, page_y, g_zoom,
+                    rc_page.left, rc_page.top);
+
+            /* Hit-test asincrono (stesso job del doppio click destro): il
+             * worker restituisce l'indice del paragrafo, poi WM_APP_HIT_RESULT
+             * apre la modale passando quello (flag is_preview=1). Senza hit
+             * (click su spazio) la modale mostra il documento completo. */
+            request_hit_test_for_preview(page_x, page_y, 1);
+        }
         else
             DLOG("[LDBLCLK] IGNORED: g_doc=%p g_doc_state=%d (expected 0=IDLE)\n",
                     g_doc, g_doc_state);

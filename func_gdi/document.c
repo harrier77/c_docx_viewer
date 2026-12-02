@@ -56,6 +56,12 @@ static void document_draw_blank_page(Renderer *r, const DocView *view, int doc_h
 void document_draw_view(void *doc, Renderer *r, const DocView *view, int doc_h,
                         int render_busy, float clip_scale)
 {
+    document_draw_view_para(doc, r, view, doc_h, render_busy, clip_scale, 0);
+}
+
+void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int doc_h,
+                        int render_busy, float clip_scale, int para_index)
+{
     RECT rc_page, rc_shd, rc_content, rc_clip;
     Renderer *prev_renderer;
 
@@ -83,6 +89,53 @@ void document_draw_view(void *doc, Renderer *r, const DocView *view, int doc_h,
             rc_clip.right = rc_content.right;
         if (rc_clip.bottom > rc_content.bottom)
             rc_clip.bottom = rc_content.bottom;
+    }
+
+    /* Caso "solo paragrafo": replica la formula della vista principale ma
+     * traslata il contenuto di (0, -by + centro_vista) cosi' che il paragrafo
+     * para_index appaia centrato nella modale. L'offset e' il top-left pagina
+     * (rc_content) meno la traslazione verticale; la clip e' la vista intera in
+     * coordinate documento [0,0,cw,ch]. */
+    if (para_index > 0) {
+        int bx = 0, by = 0, bw = 0, bh = 0;
+
+        /* Full layout: il viewer usa ld_render_range (pagine lazy), quindi i
+         * paragrafi delle pagine successive non hanno un box valido finche'
+         * non si calcola la geometria di tutte le pagine. */
+        ld_render(doc, document_content_width());
+
+        if (!ld_paragraph_box(doc, para_index, &bx, &by, &bw, &bh) || bh <= 0) {
+            /* Il paragrafo non esiste o non ha box valido: niente da disegnare. */
+            return;
+        }
+
+        /* Centra il paragrafo verticalmente nella modale: traslazione verticale
+         * = centro_vista - centro_paragrafo, in coordinate documento.
+         * L'offset sposta il top-left pagina di shift_y, cosi' il paragrafo
+         * appare al centro della modale. */
+        int view_center = (int)((double)view->ch / view->zoom);
+        int para_center = by + bh / 2;
+        int shift_y = view_center / 2 - para_center;  /* traslazione in coord. documento */
+
+        /* Offset = top-left pagina (rc_content) traslato di shift_y.
+         * La clip va ristretta alla FASCIA DEL PARAGRAFO (in coordinate
+         * documento, dopo la traslazione) cosi' appare solo quel paragrafo:
+         * fascia = [bx, by+shift_y, bw, bh]. */
+        int off_x = rc_content.left;
+        int off_y = rc_content.top + shift_y;
+        int clip_x = bx;
+        int clip_y = by + shift_y;
+        int clip_w = view->cw;   /* la finestra intera in orizzontale */
+        int clip_h = bh;          /* solo l'altezza del paragrafo in verticale */
+
+        prev_renderer = s_active_draw_renderer;
+        s_active_draw_renderer = r;
+        ld_draw(doc, r->vtbl->GetNativeTarget(r),
+                off_x, off_y,
+                clip_x, clip_y,
+                clip_w, clip_h);
+        s_active_draw_renderer = prev_renderer;
+        return;
     }
 
     r->vtbl->FillRect(r,

@@ -2333,6 +2333,62 @@ int ld_paragraph_hit_test(void* doc, int x, int y,
     return 0;
 }
 
+int ld_paragraph_box(void* doc, int index, int* x, int* y, int* w, int* ph)
+{
+    auto* h = static_cast<ld_doc*>(doc);
+    if (!h || !h->doc || !h->doc->root()) {
+        return 0;
+    }
+    if (!x || !y || !w || !ph) return 0;
+    *x = *y = *w = *ph = 0;
+    try
+    {
+        auto paras = h->doc->root()->select_all("[data-ld-paragraph-index]");
+        for (auto& el : paras)
+        {
+            if (!el) continue;
+            const char* idx_str = el->get_attr("data-ld-paragraph-index");
+            if (!idx_str) continue;
+            int idx = std::atoi(idx_str);
+            if (idx != index) continue;
+            litehtml::position pos = el->get_placement();
+            *x = static_cast<int>(pos.x);
+            *y = static_cast<int>(pos.y);
+            *w = static_cast<int>(pos.width);
+            *ph = static_cast<int>(pos.height);
+            return (*w > 0 && *ph > 0) ? 1 : 0;
+        }
+    }
+    catch (...) {}
+    return 0;
+}
+
+int ld_page_top_left(void* doc, int* x, int* y)
+{
+    auto* h = static_cast<ld_doc*>(doc);
+    if (!h || !h->doc) return 0;
+    if (!x || !y) return 0;
+    *x = *y = 0;
+    try
+    {
+        /* Stesso spazio del layout corrente: come ld_paragraph_box, il
+         * contenitore richiama render() e restituisce il top-left della
+         * root (pagina). Se la root non e' ancora layoutata ritorna (0,0). */
+        if (h->container) {
+            h->container->doc->render(h->container->layout_width);
+        }
+        litehtml::element::ptr root = h->doc->root();
+        if (root) {
+            const litehtml::position& p = root->get_placement();
+            *x = static_cast<int>(p.x);
+            *y = static_cast<int>(p.y);
+        }
+        return 1;
+    }
+    catch (...) {}
+    return 0;
+}
+
 int ld_run_hit_test(void* doc, int x, int y, ld_run_hit* out)
 {
     auto* h = static_cast<ld_doc*>(doc);

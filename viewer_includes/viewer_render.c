@@ -502,16 +502,18 @@ void request_caret_apply(int para_index, const char *text)
     enqueue_job(j);
 }
 
-/* Accoda hit-test asincrono per doppio click su paragrafo.
+/* Variante con flag 'is_preview': 1 = hit-test richiesto dal doppio click
+ * SINISTRO (anteprima modale), 0 = dal doppio click DESTRO (editor OOXML).
  * doc_x, doc_y: coordinate in spazio pagina litedocx (layout a zoom 1.0),
  *               INCLUSO visual padding (18,6) come impostato via ld_set_visual_padding.
  * Imposta g_doc_state = DOC_STATE_HITTEST per bloccare ulteriori input.
- * Risultato arriva via WM_APP_HIT_RESULT -> handle_hit_result -> begin_paragraph_edit_at_index.
+ * Risultato arriva via WM_APP_HIT_RESULT -> handle_hit_result (apre la modale
+ * se is_preview, altrimenti l'editor).
  * REGRESSION FIX: senza CS_DBLCLKS in window class + questa funzione, doppio click non funzionava. */
-void request_hit_test(int doc_x, int doc_y)
+void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview)
 {
-    DLOG("[HIT_REQ] request_hit_test doc=(%d,%d) g_doc=%p g_doc_state=%d g_worker_started=%d\n",
-            doc_x, doc_y, g_doc, g_doc_state, g_worker_started);
+    DLOG("[HIT_REQ] request_hit_test doc=(%d,%d) preview=%d g_doc=%p g_doc_state=%d g_worker_started=%d\n",
+            doc_x, doc_y, is_preview, g_doc, g_doc_state, g_worker_started);
     if (!g_doc || g_doc_state != DOC_STATE_IDLE) {
         DLOG("[HIT_REQ] IGNORED: g_doc=%p g_doc_state=%d\n", g_doc, g_doc_state);
         return;
@@ -531,7 +533,15 @@ void request_hit_test(int doc_x, int doc_y)
     j->epoch = g_layout_epoch;
     j->doc_x = doc_x;
     j->doc_y = doc_y;
+    j->is_preview = is_preview;
     g_doc_state = DOC_STATE_HITTEST;
-    DLOG("[HIT_REQ] enqueue JOB_HIT_TEST gen=%u epoch=%d\n", j->gen, j->epoch);
+    DLOG("[HIT_REQ] enqueue JOB_HIT_TEST gen=%u epoch=%d preview=%d\n", j->gen, j->epoch, is_preview);
     enqueue_job(j);
+}
+
+/* Hit-test per l'editor OOXML (doppio click DESTRO): delega a
+ * request_hit_test_for_preview con is_preview=0. */
+void request_hit_test(int doc_x, int doc_y)
+{
+    request_hit_test_for_preview(doc_x, doc_y, 0);
 }

@@ -165,6 +165,7 @@ typedef struct Job
     int         epoch;
     int         ooxml;
     int         caret;      /* 1 = commit del caret inline (non dell'editor) */
+    int         is_preview; /* 1 = hit-test per l'anteprima (dblclk sinistro) */
     char       *text;
     char       *xml_text;
     unsigned    token;
@@ -179,6 +180,7 @@ typedef struct HitResult
     int         hit;
     int         index;
     char       *text;
+    int         is_preview;   /* 1 se l'hit-test e' per l'anteprima (dblclk sinistro) */
 } HitResult;
 
 typedef struct RunHitResult

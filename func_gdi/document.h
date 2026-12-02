@@ -39,6 +39,16 @@ void document_draw(void *doc, Renderer *r, int doc_h, int render_busy, float cli
 void document_draw_view(void *doc, Renderer *r, const DocView *view, int doc_h,
                         int render_busy, float clip_scale);
 
+/* Come document_draw_view ma ridisegna SOLO il paragrafo 'para_index' (il suo
+ * box completo, inclusivo) e NON il documento intero. 0 = comportamento di
+ * document_draw_view (documento completo). Il paragrafo e' ridisegnato da zero
+ * con ld_draw usando il suo box come clip e come offset: il contenuto viene
+ * generato dall'alto in basso, quindi SOLO il paragrafo richiesto appare e va
+ * usato in una finestra a parte (anteprima), mai sovrapposto a una vista che
+ * mostra gia' lo stesso documento. */
+void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int doc_h,
+                        int render_busy, float clip_scale, int para_index);
+
 /* Renderer attivo durante l'ultima ld_draw(). Le callback litedocx lo usano
  * per indirizzare il disegno al renderer della finestra corrente (principale
  * o anteprima) invece del solo g_renderer globale. */

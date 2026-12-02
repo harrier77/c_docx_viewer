@@ -22,6 +22,8 @@ typedef struct PreviewState
     double    page_left_doc;
     float     zoom;
     int       doc_h;
+    int       para_index;   /* paragrafo da ridisegnare (-1 = documento completo) */
+    void     *para_doc;     /* documento isolato con il solo paragrafo */
 } PreviewState;
 
 static PreviewState g_preview;
@@ -29,11 +31,24 @@ static int          g_preview_class_registered = 0;
 
 static int preview_max_scroll(void)
 {
-    double content_h = (double)PAGE_TOP_GAP + (double)(g_preview.doc_h + 120);
+    double content_h;
     double view_h;
     double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
     int    max_s;
 
+    /* Con un solo paragrafo ridisegnato, il contenuto e' la fascia del
+     * paragrafo (non l'intero documento): niente scroll (o minimo).
+     * Se la fascia supera la vista, si permette lo scroll fino a quella. */
+    if (g_preview.para_index > 0) {
+        /* La fascia e' la stessa del documento (per ora non si ritaglia),
+         * quindi si usa la stessa formula del documento completo. */
+        content_h = (double)PAGE_TOP_GAP + (double)(g_preview.doc_h + 120);
+        view_h = (double)g_preview.ch / zoom;
+        max_s = (int)(content_h - view_h);
+        return max_s < 0 ? 0 : max_s;
+    }
+
+    content_h = (double)PAGE_TOP_GAP + (double)(g_preview.doc_h + 120);
     view_h = (double)g_preview.ch / zoom;
     max_s = (int)(content_h - view_h);
     return max_s < 0 ? 0 : max_s;
@@ -157,10 +172,15 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         view.zoom = (double)zoom;
 
         /* Se un render fosse in corso (non dovrebbe, la modale si apre solo
-         * da idle) document_draw_view mostra la pagina bianca invece di
-         * leggere un DOM a meta'. */
-        document_draw_view(g_doc, r, &view, g_preview.doc_h, g_render_busy,
-                           zoom > 0.0f ? 1.0f / zoom : 1.0f);
+         * da idle) document_draw_view_para mostra la pagina bianca invece di
+         * leggere un DOM a meta'.
+         * Con g_preview.para_index > 0 ridisegna da zero SOLO quel paragrafo
+         * (box completo, no ritaglio); altrimenti il documento completo. */
+        void *draw_doc = g_preview.para_doc ? g_preview.para_doc : g_doc;
+        int   draw_para = g_preview.para_doc ? 0 : g_preview.para_index;
+        int   draw_busy = g_preview.para_doc ? 0 : g_render_busy;
+        document_draw_view_para(draw_doc, r, &view, g_preview.doc_h, draw_busy,
+                                zoom > 0.0f ? 1.0f / zoom : 1.0f, draw_para);
 
         r->vtbl->Present(r, hdc, g_preview.cw, g_preview.ch);
         r->vtbl->ResetTransform(r);
@@ -273,9 +293,150 @@ static void ensure_preview_class(void)
     g_preview_class_registered = 1;
 }
 
-/* Apre la finestra modale con il documento completo, disegnato dallo stesso
- * layout della finestra principale tramite un renderer Direct2D dedicato. */
-void show_document_preview(void)
+/* Costruisce un documento litedocx in memoria contenente SOLO il paragrafo
+ * para_index (estratto con ld_paragraph_get_ooxml, come nel doppio click
+ * destro), mantenendo tutte le altre parti comuni del .docx (stili, temi,
+ * font, relazioni, media, ecc.). */
+static void *preview_build_para_doc(int para_index, int view_h)
+{
+    char *para_xml = NULL;
+    char *orig_doc_xml = NULL;
+    size_t orig_doc_len = 0;
+    mz_zip_archive src, dst;
+    void *zip_buf = NULL;
+    size_t zip_size = 0;
+    void *para_doc = NULL;
+    int src_open = 0, dst_open = 0;
+
+    if (para_index < 0 || !g_doc || !g_path[0])
+        return NULL;
+
+    if (!ld_paragraph_get_ooxml(g_doc, para_index, &para_xml) || !para_xml || !para_xml[0])
+    {
+        if (para_xml) ld_free_string(para_xml);
+        return NULL;
+    }
+
+    mz_zip_zero_struct(&src);
+    mz_zip_zero_struct(&dst);
+
+    if (!mz_zip_reader_init_file(&src, g_path, 0))
+        goto cleanup;
+    src_open = 1;
+
+    orig_doc_xml = (char *)mz_zip_reader_extract_file_to_heap(&src, "word/document.xml", &orig_doc_len, 0);
+    if (!orig_doc_xml)
+        goto cleanup;
+
+    /* Estrae il tag di apertura <w:document ...> per preservare i namespace */
+    const char *doc_tag_start = strstr(orig_doc_xml, "<w:document");
+    const char *doc_tag_end = doc_tag_start ? strchr(doc_tag_start, '>') : NULL;
+    size_t doc_tag_len = (doc_tag_start && doc_tag_end)
+                         ? (size_t)(doc_tag_end - doc_tag_start + 1)
+                         : 0;
+
+    /* Estrae l'ultimo <w:sectPr ...>...</w:sectPr> per preservare formato pagina e margini */
+    const char *sect_start = NULL;
+    const char *sect_end = NULL;
+    if (orig_doc_xml)
+    {
+        const char *p = orig_doc_xml;
+        while ((p = strstr(p, "<w:sectPr")) != NULL)
+        {
+            sect_start = p;
+            p += 9;
+        }
+        if (sect_start)
+        {
+            const char *close_tag = strstr(sect_start, "</w:sectPr>");
+            if (close_tag)
+                sect_end = close_tag + 11;
+            else
+                sect_start = NULL;
+        }
+    }
+    size_t sect_len = (sect_start && sect_end) ? (size_t)(sect_end - sect_start) : 0;
+
+    const char *fallback_doc_tag =
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">";
+    const char *xml_hdr = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+    const char *body_open = "\n<w:body>\n";
+    const char *body_close = "\n</w:body>\n</w:document>";
+
+    size_t para_len = strlen(para_xml);
+    size_t tag_len = doc_tag_len > 0 ? doc_tag_len : strlen(fallback_doc_tag);
+    size_t new_doc_cap = strlen(xml_hdr) + tag_len + strlen(body_open) +
+                         para_len + 1 + sect_len + strlen(body_close) + 1;
+    char *new_doc_xml = (char *)malloc(new_doc_cap);
+    if (!new_doc_xml)
+        goto cleanup;
+
+    char *w = new_doc_xml;
+    memcpy(w, xml_hdr, strlen(xml_hdr)); w += strlen(xml_hdr);
+    if (doc_tag_len > 0) {
+        memcpy(w, doc_tag_start, doc_tag_len); w += doc_tag_len;
+    } else {
+        memcpy(w, fallback_doc_tag, tag_len); w += tag_len;
+    }
+    memcpy(w, body_open, strlen(body_open)); w += strlen(body_open);
+    memcpy(w, para_xml, para_len); w += para_len;
+    if (sect_len > 0) {
+        *w++ = '\n';
+        memcpy(w, sect_start, sect_len); w += sect_len;
+    }
+    memcpy(w, body_close, strlen(body_close)); w += strlen(body_close);
+    *w = '\0';
+    size_t new_doc_len = (size_t)(w - new_doc_xml);
+
+    if (!mz_zip_writer_init_heap(&dst, 0, 0))
+    {
+        free(new_doc_xml);
+        goto cleanup;
+    }
+    dst_open = 1;
+
+    mz_uint nfiles = mz_zip_reader_get_num_files(&src);
+    int ok = 1;
+    for (mz_uint f = 0; f < nfiles; f++)
+    {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&src, f, &st)) { ok = 0; break; }
+        if (strcmp(st.m_filename, "word/document.xml") == 0)
+        {
+            if (!mz_zip_writer_add_mem(&dst, "word/document.xml", new_doc_xml, new_doc_len, MZ_DEFAULT_COMPRESSION))
+            { ok = 0; break; }
+        }
+        else
+        {
+            if (!mz_zip_writer_add_from_zip_reader(&dst, &src, f))
+            { ok = 0; break; }
+        }
+    }
+    free(new_doc_xml);
+
+    if (ok && mz_zip_writer_finalize_heap_archive(&dst, &zip_buf, &zip_size))
+    {
+        int pw = LAY->page_w > 0 ? LAY->page_w : 800;
+        para_doc = ld_open_memory(zip_buf, zip_size, &g_cb, pw, view_h > 0 ? view_h : 600);
+        if (para_doc)
+        {
+            ld_set_visual_padding(para_doc, LAYOUT_VISUAL_PADDING_X, LAYOUT_VISUAL_MARGIN_Y);
+            ld_render(para_doc, document_content_width());
+        }
+    }
+
+cleanup:
+    if (zip_buf) mz_free(zip_buf);
+    if (dst_open) mz_zip_writer_end(&dst);
+    if (orig_doc_xml) mz_free(orig_doc_xml);
+    if (src_open) mz_zip_reader_end(&src);
+    if (para_xml) ld_free_string(para_xml);
+    return para_doc;
+}
+
+/* Apre la finestra modale. Se para_index >= 0 ridisegna da zero SOLO quel
+ * paragrafo in un documento isolato; altrimenti il documento completo. */
+void show_document_preview(int para_index)
 {
     RECT rc_main;
     int  w, h, x, y;
@@ -325,6 +486,20 @@ void show_document_preview(void)
     g_preview.page_w = LAY->page_w > 0 ? LAY->page_w : 800;
     g_preview.zoom = g_zoom > 0.0f ? g_zoom : 1.0f;
     g_preview.doc_h = g_doc_h;
+    g_preview.para_index = para_index;
+    g_preview.para_doc = (para_index >= 0) ? preview_build_para_doc(para_index, h) : NULL;
+    if (g_preview.para_doc)
+    {
+        int ph = ld_height(g_preview.para_doc);
+        if (ph > 0)
+            g_preview.doc_h = ph;
+    }
+
+    /* Per l'anteprima del solo paragrafo: lo scroll resta a 0. Il paragrafo
+     * viene centrato verticalmente dalla traslazione applicata in
+     * document_draw_view_para (offset = top-left pagina + shift), quindi
+     * non serve spostare lo scroll. */
+
     preview_update_page_left();
 
     g_doc_state = DOC_STATE_EDITOR;
@@ -339,6 +514,11 @@ void show_document_preview(void)
         {
             g_preview.renderer->vtbl->Destroy(g_preview.renderer);
             g_preview.renderer = NULL;
+        }
+        if (g_preview.para_doc)
+        {
+            ld_destroy(g_preview.para_doc);
+            g_preview.para_doc = NULL;
         }
         g_doc_state = DOC_STATE_IDLE;
         return;
@@ -375,6 +555,11 @@ void show_document_preview(void)
     {
         g_preview.renderer->vtbl->Destroy(g_preview.renderer);
         g_preview.renderer = NULL;
+    }
+    if (g_preview.para_doc)
+    {
+        ld_destroy(g_preview.para_doc);
+        g_preview.para_doc = NULL;
     }
 
     EnableWindow(g_hwnd, TRUE);
