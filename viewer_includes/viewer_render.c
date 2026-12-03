@@ -544,10 +544,10 @@ int request_preview_apply(int para_index, const char *ooxml)
  * Risultato arriva via WM_APP_HIT_RESULT -> handle_hit_result (apre la modale
  * se is_preview, altrimenti l'editor).
  * REGRESSION FIX: senza CS_DBLCLKS in window class + questa funzione, doppio click non funzionava. */
-void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview)
+void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview, int screen_y)
 {
-    DLOG("[HIT_REQ] request_hit_test doc=(%d,%d) preview=%d g_doc=%p g_doc_state=%d g_worker_started=%d\n",
-            doc_x, doc_y, is_preview, g_doc, g_doc_state, g_worker_started);
+    DLOG("[HIT_REQ] request_hit_test doc=(%d,%d) preview=%d screen_y=%d g_doc=%p g_doc_state=%d g_worker_started=%d\n",
+            doc_x, doc_y, is_preview, screen_y, g_doc, g_doc_state, g_worker_started);
     if (!g_doc || g_doc_state != DOC_STATE_IDLE) {
         DLOG("[HIT_REQ] IGNORED: g_doc=%p g_doc_state=%d\n", g_doc, g_doc_state);
         return;
@@ -568,6 +568,7 @@ void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview)
     j->doc_x = doc_x;
     j->doc_y = doc_y;
     j->is_preview = is_preview;
+    j->screen_y = screen_y;
     g_doc_state = DOC_STATE_HITTEST;
     DLOG("[HIT_REQ] enqueue JOB_HIT_TEST gen=%u epoch=%d preview=%d\n", j->gen, j->epoch, is_preview);
     enqueue_job(j);
@@ -577,5 +578,5 @@ void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview)
  * request_hit_test_for_preview con is_preview=0. */
 void request_hit_test(int doc_x, int doc_y)
 {
-    request_hit_test_for_preview(doc_x, doc_y, 0);
+    request_hit_test_for_preview(doc_x, doc_y, 0, 0);
 }

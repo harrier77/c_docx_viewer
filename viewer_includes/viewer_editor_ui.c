@@ -226,7 +226,7 @@ static void show_paragraph_editor_xml(int index, const char *xml_utf8)
     static ACCEL accels[2];
     WCHAR       *wtext;
     RECT         rc_main;
-    int          w = 660, h = 440, x, y;
+    int          w = 660, h = 600, x, y;
     HWND         hwnd;
     MSG          msg;
     int          quit = 0;
@@ -364,7 +364,7 @@ void show_run_viewer(int para_index, const ld_run_hit *hit,
     static ACCEL accels[1];
     WCHAR       *wtext;
     RECT         rc_main;
-    int          w = 660, h = 300, x, y;
+    int          w = 660, h = 200, x, y;
     HWND         hwnd;
     MSG          msg;
     int          quit = 0;

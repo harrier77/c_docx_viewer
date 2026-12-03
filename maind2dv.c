@@ -67,8 +67,8 @@
 
 /* Prototipi delle funzioni usate dagli handler asincroni (definite nei
  * moduli viewer_*.c inclusi sopra; dichiarate qui per visibilita'). */
-void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview);
-void show_document_preview(int para_index);
+void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview, int screen_y);
+void show_document_preview(int para_index, int screen_y);
 
 /* Handlers per messaggi asincroni (Fase 4) */
 static void handle_hit_result(HitResult *r)
@@ -98,10 +98,10 @@ static void handle_hit_result(HitResult *r)
     {
         /* Anteprima (doppio click sinistro): la modale ridisegna da zero il
          * paragrafo individuato (o il documento completo se non c'era hit). */
-        DLOG("[HIT][PREVIEW] hit=%d index=%d\n", r->hit, r->index);
+        DLOG("[HIT][PREVIEW] hit=%d index=%d screen_y=%d\n", r->hit, r->index, r->screen_y);
         if (r->text) ld_free_string(r->text);
         int para_index = (r->hit && r->index >= 0) ? r->index : -1;
-        show_document_preview(para_index);
+        show_document_preview(para_index, r->screen_y);
         free(r);
         return;
     }
@@ -426,7 +426,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
              * worker restituisce l'indice del paragrafo, poi WM_APP_HIT_RESULT
              * apre la modale passando quello (flag is_preview=1). Senza hit
              * (click su spazio) la modale mostra il documento completo. */
-            request_hit_test_for_preview(page_x, page_y, 1);
+            request_hit_test_for_preview(page_x, page_y, 1, screen_y);
         }
         else
             DLOG("[LDBLCLK] IGNORED: g_doc=%p g_doc_state=%d (expected 0=IDLE)\n",

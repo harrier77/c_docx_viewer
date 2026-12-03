@@ -167,6 +167,7 @@ typedef struct Job
     int         caret;      /* 1 = commit del caret inline (non dell'editor) */
     int         is_preview; /* 1 = hit-test per l'anteprima (dblclk sinistro) */
     int         preview;    /* 1 = commit dall'anteprima modale (g_preview) */
+    int         screen_y;   /* coordinata Y schermo del click per posizionare la modale */
     char       *text;
     char       *xml_text;
     unsigned    token;
@@ -182,6 +183,7 @@ typedef struct HitResult
     int         index;
     char       *text;
     int         is_preview;   /* 1 se l'hit-test e' per l'anteprima (dblclk sinistro) */
+    int         screen_y;     /* coordinata Y schermo del click che ha innescato l'anteprima */
 } HitResult;
 
 typedef struct RunHitResult

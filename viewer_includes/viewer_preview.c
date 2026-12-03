@@ -1148,7 +1148,7 @@ cleanup:
 
 /* Apre la finestra modale. Se para_index >= 0 ridisegna da zero SOLO quel
  * paragrafo in un documento isolato; altrimenti il documento completo. */
-void show_document_preview(int para_index)
+void show_document_preview(int para_index, int screen_y)
 {
     RECT rc_main;
     int  w, h, x, y;
@@ -1184,17 +1184,22 @@ void show_document_preview(int para_index)
     if (w < 640) w = 640;
     if (w > 1200) w = 1200;
     if (h < 480) h = 480;
-    if (h > 900) h = 900;
+    if (h > 700) h = 700;
 
     GetWindowRect(g_hwnd, &rc_main);
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
-    y = rc_main.top + ((rc_main.bottom - rc_main.top) - h) / 2;
+    /* Posiziona la modale in verticale all'altezza del click del mouse */
+    y = screen_y - h / 2;  // centra la modale sul punto del click
     if (x < 0) x = 0;
     if (y < 0) y = 0;
+    /* Evita che la modale esca dallo schermo in basso */
+    { int screen_h = GetSystemMetrics(SM_CYSCREEN);
+      if (y + h > screen_h) y = screen_h - h;
+      if (y < 0) y = 0; }
 
     g_preview.cw = w;
     g_preview.ch = h;
-    g_preview.scroll = 0;
+    g_preview.scroll = 40;  /* uno step della rotella del mouse (WHEEL_DELTA/3 = 120/3) */
     g_preview.page_w = LAY->page_w > 0 ? LAY->page_w : 800;
     g_preview.zoom = g_zoom > 0.0f ? g_zoom : 1.0f;
     g_preview.doc_h = g_doc_h;
@@ -1210,6 +1215,29 @@ void show_document_preview(int para_index)
          * caret. Il para_doc vive sul thread UI, quindi l'estrazione qui e'
          * sicura come il ld_render fatto da preview_build_para_doc. */
         preview_extract_cache();
+    }
+
+    /* Adatta l'altezza della finestra in base all'altezza del paragrafo */
+    if (g_preview.para_doc)
+    {
+        int ph = ld_height(g_preview.para_doc);
+        if (ph > 0)
+        {
+            int new_h = ph;
+            if (new_h < 300) new_h = 300;
+            if (new_h > 700) new_h = 700;
+            if (new_h != h)
+            {
+                h = new_h;
+                /* Mantieni la modale centrata sul punto del click originale */
+                y = screen_y - h / 2;
+                if (y < 0) y = 0;
+                { int screen_h = GetSystemMetrics(SM_CYSCREEN);
+                  if (y + h > screen_h) y = screen_h - h;
+                  if (y < 0) y = 0; }
+                g_preview.ch = h;
+            }
+        }
     }
 
     /* Buffer di lavoro del caret della modale: il testo originale viene letto
