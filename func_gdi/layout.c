@@ -278,6 +278,8 @@ void layout_view_from_global(DocView *view)
     view->page_w = g_layout.page_w;
     view->page_left_doc = g_layout.page_left_doc;
     view->zoom = g_layout.zoom;
+    view->top_gap = PAGE_TOP_GAP;
+    view->margin_y = LAYOUT_VISUAL_MARGIN_Y;
 }
 
 void layout_view_page_rect(const DocView *view, int doc_h, RECT *page, RECT *shadow)
@@ -287,7 +289,7 @@ void layout_view_page_rect(const DocView *view, int doc_h, RECT *page, RECT *sha
     if (!view)
         return;
 
-    pt = PAGE_TOP_GAP - view->scroll;
+    pt = view->top_gap - view->scroll;
     pw = (int)(view->page_w * view->zoom);
     px = (int)(view->page_left_doc * view->zoom) - view->scroll_x;
     py = pt;
@@ -316,7 +318,7 @@ void layout_view_content_rect(const DocView *view, int doc_h, RECT *content)
     if (!view || !content)
         return;
 
-    pt = PAGE_TOP_GAP - view->scroll;
+    pt = view->top_gap - view->scroll;
     pw = (int)(view->page_w * view->zoom);
     px = (int)(view->page_left_doc * view->zoom) - view->scroll_x;
     py = pt;
@@ -326,7 +328,7 @@ void layout_view_content_rect(const DocView *view, int doc_h, RECT *content)
     dz = view->zoom - 1.0;
     k = 1.0 + 1.18 * dz + 0.09 * dz * dz;
     page_margin_x = (int)(LAYOUT_VISUAL_PADDING_X * (view->zoom * k) + 1.1);
-    page_margin_y = (int)(LAYOUT_VISUAL_MARGIN_Y * (view->zoom * 0.2));
+    page_margin_y = (int)(view->margin_y * (view->zoom * 0.2));
     content_w = pw - 2 * page_margin_x;
 
     content->left = px + page_margin_x;

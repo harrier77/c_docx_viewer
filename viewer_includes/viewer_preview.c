@@ -96,7 +96,7 @@ static void preview_extract_cache(void)
         document_content_width(),
         LAY->page_w - 2 * LAYOUT_VISUAL_PADDING_X,
         LAYOUT_VISUAL_PADDING_X,
-        LAYOUT_VISUAL_MARGIN_Y);
+        LAYOUT_PREVIEW_MARGIN_Y);
     ld_set_layout_cache_callbacks(g_preview.para_doc, &g_cache_ops,
                                   g_preview.cache);
     ld_extract_layout(g_preview.para_doc);
@@ -548,6 +548,8 @@ static void preview_caret_hit_test(int client_x, int client_y)
      * la scala la applica il renderer (SetTransform). Cosi' content.left/top
      * sono in coordinate logiche e il click va diviso per lo zoom. */
     view.zoom = 1.0;
+    view.top_gap = 0;
+    view.margin_y = 0;
 
     layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow, &content, &clip);
 
@@ -672,13 +674,13 @@ static int preview_max_scroll(void)
     if (g_preview.para_index > 0) {
         /* La fascia e' la stessa del documento (per ora non si ritaglia),
          * quindi si usa la stessa formula del documento completo. */
-        content_h = (double)PAGE_TOP_GAP + (double)(g_preview.doc_h + 120);
+        content_h = (double)PAGE_PREVIEW_TOP_GAP + (double)(g_preview.doc_h + 120);
         view_h = (double)g_preview.ch / zoom;
         max_s = (int)(content_h - view_h);
         return max_s < 0 ? 0 : max_s;
     }
 
-    content_h = (double)PAGE_TOP_GAP + (double)(g_preview.doc_h + 120);
+    content_h = (double)PAGE_PREVIEW_TOP_GAP + (double)(g_preview.doc_h + 120);
     view_h = (double)g_preview.ch / zoom;
     max_s = (int)(content_h - view_h);
     return max_s < 0 ? 0 : max_s;
@@ -711,7 +713,7 @@ static void preview_update_scrollbar(void)
     si.cbSize = sizeof(si);
     si.fMask  = SIF_RANGE | SIF_PAGE | SIF_POS;
     si.nMin   = 0;
-    si.nMax   = PAGE_TOP_GAP + g_preview.doc_h + 120 - 1;
+    si.nMax   = PAGE_PREVIEW_TOP_GAP + g_preview.doc_h + 120 - 1;
     si.nPage  = (UINT)page_h;
     si.nPos   = g_preview.scroll;
     SetScrollInfo(g_preview.hwnd, SB_VERT, &si, TRUE);
@@ -822,6 +824,8 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * SetTransform(zoom). page_left_doc e' gia' calcolato in modo da
          * centrare la pagina una volta applicata la trasformazione. */
         view.zoom = 1.0;
+        view.top_gap = 0;
+        view.margin_y = 0;
 
         /* Se un render fosse in corso (non dovrebbe, la modale si apre solo
          * da idle) document_draw_view_para mostra la pagina bianca invece di
@@ -1132,7 +1136,7 @@ static void *preview_build_para_doc(int para_index, int view_h)
         para_doc = ld_open_memory(zip_buf, zip_size, &g_cb, pw, view_h > 0 ? view_h : 600);
         if (para_doc)
         {
-            ld_set_visual_padding(para_doc, LAYOUT_VISUAL_PADDING_X, LAYOUT_VISUAL_MARGIN_Y);
+            ld_set_visual_padding(para_doc, LAYOUT_VISUAL_PADDING_X, LAYOUT_PREVIEW_MARGIN_Y);
             ld_render(para_doc, document_content_width());
         }
     }
@@ -1199,7 +1203,7 @@ void show_document_preview(int para_index, int screen_y)
 
     g_preview.cw = w;
     g_preview.ch = h;
-    g_preview.scroll = 40;  /* uno step della rotella del mouse (WHEEL_DELTA/3 = 120/3) */
+    g_preview.scroll = 90;
     g_preview.page_w = LAY->page_w > 0 ? LAY->page_w : 800;
     g_preview.zoom = g_zoom > 0.0f ? g_zoom : 1.0f;
     g_preview.doc_h = g_doc_h;
