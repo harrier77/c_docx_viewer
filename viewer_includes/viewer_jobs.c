@@ -332,6 +332,7 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                 r->para_index = j->para_index;
                 r->ok = ok;
                 r->caret = j->caret;
+                r->preview = j->preview;
                 if (!ok)
                 {
                     const char *err = ld_last_error();

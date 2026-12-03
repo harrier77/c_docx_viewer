@@ -502,6 +502,40 @@ void request_caret_apply(int para_index, const char *text)
     enqueue_job(j);
 }
 
+/* Commit del paragrafo modificato nella finestra modale di anteprima.
+ * 'ooxml' e' il <w:p> aggiornato del buffer isolato (indice locale 0); il
+ * worker lo applica a g_doc all'indice reale para_index preservando la
+ * formattazione dei run. Il risultato torna via WM_APP_EDIT_APPLIED con
+ * EditResult.preview = 1. */
+int request_preview_apply(int para_index, const char *ooxml)
+{
+    Job *j;
+
+    if (!g_doc || !ooxml || !g_worker_started || para_index < 0)
+        return 0;
+
+    j = alloc_job(JOB_APPLY_EDIT);
+    if (!j)
+        return 0;
+
+    j->xml_text = _strdup(ooxml);
+    if (!j->xml_text)
+    {
+        free(j);
+        return 0;
+    }
+    j->doc = g_doc;
+    j->gen = g_load_gen;
+    j->para_index = para_index;
+    j->ooxml = 1;
+    j->preview = 1;
+    g_doc_state = DOC_STATE_APPLYING;
+    DLOG("[PREVIEW] enqueue JOB_APPLY_EDIT para=%d gen=%u xml=%d bytes\n",
+         para_index, j->gen, (int)strlen(ooxml));
+    enqueue_job(j);
+    return 1;
+}
+
 /* Variante con flag 'is_preview': 1 = hit-test richiesto dal doppio click
  * SINISTRO (anteprima modale), 0 = dal doppio click DESTRO (editor OOXML).
  * doc_x, doc_y: coordinate in spazio pagina litedocx (layout a zoom 1.0),

@@ -200,8 +200,66 @@ static void handle_edit_applied(EditResult *r)
         DLOG("[EDIT_HANDLER] r is NULL\n");
         return;
     }
-    DLOG("[EDIT_HANDLER] r->doc=%p r->gen=%u r->ok=%d r->error='%s'\n",
-            r->doc, r->gen, r->ok, r->error);
+    DLOG("[EDIT_HANDLER] r->doc=%p r->gen=%u r->ok=%d r->preview=%d r->error='%s'\n",
+            r->doc, r->gen, r->ok, r->preview, r->error);
+
+    /* Commit dalla modale di anteprima: il worker ha gia' modificato g_doc
+     * all'indice reale del paragrafo. Qui si aggiorna solo lo stato UI, si
+     * ricostruisce il layout e si chiude la modale: mostrerebbe ancora la
+     * copia isolata (para_doc) del testo precedente. */
+    if (r->preview)
+    {
+        if (r->doc != g_doc || r->gen != g_load_gen)
+        {
+            DLOG("[EDIT_HANDLER][PREVIEW] STALE: doc mismatch (%p vs %p) gen mismatch (%u vs %u)\n",
+                    r->doc, g_doc, r->gen, g_load_gen);
+            /* La modale e' ancora aperta (o sta per chiudersi): senza APPLYING
+             * il suo stato atteso e' EDITOR, altrimenti il caret e il pulsante
+             * resterebbero bloccati. */
+            if (g_doc_state == DOC_STATE_APPLYING)
+                g_doc_state = g_preview.hwnd ? DOC_STATE_EDITOR : DOC_STATE_IDLE;
+            preview_apply_finished(0, "Il documento e' cambiato durante l'applicazione.");
+            free(r);
+            return;
+        }
+
+        if (r->ok)
+        {
+            if (g_doc_state == DOC_STATE_APPLYING)
+                g_doc_state = DOC_STATE_IDLE;
+
+            preview_apply_finished(r->ok, r->error);
+            DLOG("[EDIT_HANDLER][PREVIEW] apply ok para=%d, relayout + chiusura modale\n",
+                    r->para_index);
+            ld_clear_page_cache(g_doc);
+            if (g_layout_cache)
+            {
+                layout_cache_invalidate(g_layout_cache);
+                ld_set_layout_cache_callbacks(g_doc, &g_cache_ops, g_layout_cache);
+            }
+            g_layout_epoch++;
+            request_paragraph_relayout(r->para_index);
+            if (g_preview.hwnd)
+                DestroyWindow(g_preview.hwnd);
+            InvalidateRect(g_hwnd, NULL, FALSE);
+        }
+        else
+        {
+            DLOG("[EDIT_HANDLER][PREVIEW] apply failed: %s\n", r->error);
+            /* La modale resta aperta: torna in EDITOR per permettere di
+             * correggere e riprovare l'Applica. */
+            if (g_doc_state == DOC_STATE_APPLYING)
+                g_doc_state = g_preview.hwnd ? DOC_STATE_EDITOR : DOC_STATE_IDLE;
+            preview_apply_finished(r->ok, r->error);
+            {
+                RECT rc = { 0, TOOLBAR_HEIGHT, LAY->cw, LAY->ch };
+                InvalidateRect(g_hwnd, &rc, FALSE);
+            }
+        }
+        free(r);
+        return;
+    }
+
     if (r->doc != g_doc || r->gen != g_load_gen)
     {
         DLOG("[EDIT_HANDLER] STALE: doc mismatch (r->doc=%p vs g_doc=%p) gen mismatch (%u vs %u)\n",

@@ -7,7 +7,9 @@
  * L'anteprima riusa lo stesso documento gia' caricato (g_doc) e lo stesso
  * layout della finestra principale, ma lo disegna con un renderer Direct2D
  * separato e con una DocView propria (scroll e dimensioni indipendenti).
- * Nessuna modifica al documento: la finestra e' di sola lettura.
+ * La finestra ospita anche il pulsante Applica: il testo modificato viene
+ * applicato in memoria a g_doc[para_index] dal worker; nessuna scrittura
+ * su disco (il salvataggio resta demandato alla finestra principale).
  */
 
 #define PREVIEW_CLASS_NAME L"D2DDocPreviewClass"
@@ -24,10 +26,638 @@ typedef struct PreviewState
     int       doc_h;
     int       para_index;   /* paragrafo da ridisegnare (-1 = documento completo) */
     void     *para_doc;     /* documento isolato con il solo paragrafo */
+    /* Stato del pulsante Applica. Il testo modificato e' una copia UTF-8 del
+     * paragrafo reale: verra' applicato a g_doc[para_index] dal worker. */
+    char     *original_text;
+    char     *edit_text;
+    int       text_modified;
+    int       apply_pending;
+    /* Caret locale della modale. Non usa g_caret_* ne' il timer di debounce:
+     * le modifiche restano nel buffer edit_text finche' non si preme Applica. */
+    LayoutCache *cache;      /* layout cache del solo para_doc */
+    TextRun      caret_run;  /* copia del run cliccato */
+    RECT         caret_rc;   /* box caret in coordinate documento */
+    int          caret_active;
+    int          caret_offset; /* offset byte in edit_text */
 } PreviewState;
 
 static PreviewState g_preview;
 static int          g_preview_class_registered = 0;
+
+#define IDC_PREVIEW_APPLY       2001
+#define PREVIEW_BUTTON_W        90
+#define PREVIEW_BUTTON_H        28
+#define PREVIEW_BUTTON_MARGIN   12
+
+static void preview_update_scrollbar(void);
+static void preview_extract_cache(void);
+static void preview_sync_buffer(void);
+
+/* La cache layout del paragrafo isolato serve solo al caret della modale:
+ * viene popolata in show_document_preview (il para_doc e' creato e
+ * renderizzato sullo stesso thread UI) e liberata alla chiusura. */
+static void preview_free_cache(void)
+{
+    if (g_preview.cache)
+    {
+        layout_cache_destroy(g_preview.cache);
+        g_preview.cache = NULL;
+    }
+}
+
+static void preview_free_text(void)
+{
+    if (g_preview.original_text)
+    {
+        ld_free_string(g_preview.original_text);
+        g_preview.original_text = NULL;
+    }
+    free(g_preview.edit_text);
+    g_preview.edit_text = NULL;
+    g_preview.text_modified = 0;
+    g_preview.apply_pending = 0;
+    preview_free_cache();
+}
+
+/* Ri-estrae la layout cache del documento isolato. Va richiamata dopo ogni
+ * modifica del buffer (ld_paragraph_replace_text ricostruisce il DOM e
+ * invalida il layout) e alla prima apertura della modale. */
+static void preview_extract_cache(void)
+{
+    if (!g_preview.para_doc)
+        return;
+    if (!g_preview.cache)
+        g_preview.cache = layout_cache_create();
+    if (!g_preview.cache)
+        return;
+
+    layout_cache_invalidate(g_preview.cache);
+    layout_cache_set_layout_params(g_preview.cache,
+        document_content_width(),
+        LAY->page_w - 2 * LAYOUT_VISUAL_PADDING_X,
+        LAYOUT_VISUAL_PADDING_X,
+        LAYOUT_VISUAL_MARGIN_Y);
+    ld_set_layout_cache_callbacks(g_preview.para_doc, &g_cache_ops,
+                                  g_preview.cache);
+    ld_extract_layout(g_preview.para_doc);
+    layout_cache_update_bounds(g_preview.cache);
+    g_preview.cache->valid = 1;
+}
+
+/* Il pulsante e' attivo solo quando esiste una modifica reale e non c'e' gia'
+ * un apply in volo: evita doppi commit e lascia il documento a riposo. */
+static void preview_update_apply_button(void)
+{
+    HWND button = g_preview.hwnd ? GetDlgItem(g_preview.hwnd, IDC_PREVIEW_APPLY) : NULL;
+    BOOL enabled = FALSE;
+
+    if (!button)
+        return;
+
+    if (g_preview.para_index >= 0 && g_preview.para_doc &&
+        g_preview.original_text && g_preview.edit_text &&
+        g_preview.text_modified && !g_preview.apply_pending &&
+        g_doc_state == DOC_STATE_EDITOR &&
+        !g_render_busy && !g_load_active && g_worker_started)
+        enabled = TRUE;
+
+    EnableWindow(button, enabled);
+}
+
+static void preview_layout_buttons(void)
+{
+    HWND button = g_preview.hwnd ? GetDlgItem(g_preview.hwnd, IDC_PREVIEW_APPLY) : NULL;
+
+    if (!button)
+        return;
+
+    MoveWindow(button,
+               g_preview.cw - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_W,
+               g_preview.ch - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_H,
+               PREVIEW_BUTTON_W, PREVIEW_BUTTON_H, TRUE);
+    preview_update_apply_button();
+}
+
+/* Chiamato da handle_edit_applied (maind2dv.c) quando arriva il risultato
+ * del JOB_APPLY_EDIT della modale. */
+static void preview_apply_finished(int ok, const char *error)
+{
+    g_preview.apply_pending = 0;
+    if (!ok && g_preview.hwnd)
+    {
+        MessageBoxA(g_preview.hwnd,
+                    error && error[0] ? error : "Impossibile applicare la modifica.",
+                    "d2dview - Applica", MB_OK | MB_ICONERROR);
+    }
+    preview_update_apply_button();
+}
+
+static void preview_on_apply_clicked(HWND hwnd)
+{
+    char *xml = NULL;
+
+    (void)hwnd;
+
+    if (!g_preview.para_doc || g_preview.para_index < 0 ||
+        !g_preview.edit_text || !g_preview.text_modified ||
+        g_preview.apply_pending || g_doc_state != DOC_STATE_EDITOR ||
+        g_render_busy || g_load_active || !g_worker_started)
+        return;
+
+    /* Il buffer isolato contiene gia' il testo digitato nel suo OOXML: si
+     * applica quel paragrafo (indice locale 0 nel buffer) al documento reale
+     * all'indice para_index. Passando dall'OOXML si preserva la formattazione
+     * dei run; nessuna scrittura su disco. */
+    if (!ld_paragraph_get_ooxml(g_preview.para_doc, 0, &xml) || !xml || !xml[0])
+    {
+        if (xml) ld_free_string(xml);
+        if (g_preview.hwnd)
+            MessageBoxA(g_preview.hwnd,
+                        "Impossibile leggere il paragrafo modificato dal buffer.",
+                        "d2dview - Applica", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    g_preview.apply_pending = 1;
+    preview_update_apply_button();
+    if (!request_preview_apply(g_preview.para_index, xml))
+    {
+        g_preview.apply_pending = 0;
+        preview_update_apply_button();
+    }
+    ld_free_string(xml);
+}
+
+/* ------------------------------------------------------------------ */
+/* Caret locale della modale                                           */
+/*                                                                     */
+/* Riusa gli helper DirectWrite/di misura di viewer_caret.c (stesso TU */
+/* unity) ma tiene stato, buffer e disegno separati da g_caret_*, che   */
+/* appartiene alla finestra principale.                                 */
+/* ------------------------------------------------------------------ */
+
+static void preview_caret_update_pos(void)
+{
+    int base, local, len;
+    const char *run_text;
+
+    if (!g_preview.edit_text)
+        return;
+
+    base = g_preview.caret_run.char_start >= 0 ? g_preview.caret_run.char_start : 0;
+    len = (int)strlen(g_preview.edit_text);
+    if (base > len)
+        base = len;
+    local = g_preview.caret_offset - base;
+    if (local < 0)
+        local = 0;
+
+    run_text = g_preview.edit_text + base;
+    g_preview.caret_rc.left = g_preview.caret_run.x +
+        caret_prefix_width(&g_preview.caret_run, local, run_text);
+    g_preview.caret_rc.right = g_preview.caret_rc.left + 1;
+}
+
+static void preview_caret_set_from_run(const TextRun *run, int offset)
+{
+    int base, local;
+
+    if (!run)
+        return;
+
+    base = run->char_start >= 0 ? run->char_start : 0;
+    local = offset - base;
+    if (local < 0)
+        local = 0;
+
+    g_preview.caret_run = *run;
+    g_preview.caret_rc.left = run->x +
+        caret_prefix_width(run, local, run->text ? run->text : "");
+    g_preview.caret_rc.top = run->y;
+    g_preview.caret_rc.right = g_preview.caret_rc.left + 1;
+    g_preview.caret_rc.bottom = run->y + (run->h > 0 ? run->h : 20);
+}
+
+/* Dopo un re-render del buffer la cache e i run sono nuovi: ri-ancora il
+ * caret al run che contiene l'offset corrente, cosi' la barra resta allineata
+ * al testo effettivamente disegnato. */
+static void preview_reanchor_caret(void)
+{
+    const LayoutParagraph *para;
+    const TextRun *run;
+    const TextRun *best = NULL;
+    int best_dist = 0x7fffffff;
+
+    if (!g_preview.caret_active || !g_preview.edit_text)
+        return;
+    if (!g_preview.cache || !g_preview.cache->valid)
+        return;
+
+    para = g_preview.cache->root ? g_preview.cache->root->first_child : NULL;
+    if (!para)
+        return;
+
+    caret_map_runs((LayoutParagraph *)para, g_preview.edit_text);
+
+    for (run = para->runs; run; run = run->next)
+    {
+        int s, e, dist;
+
+        if (!run->text || !run->text[0] || run->w <= 0 || run->h <= 0)
+            continue;
+
+        s = run->char_start;
+        e = run->char_end;
+        if (s < 0) s = 0;
+        if (e < s) e = s;
+
+        if (g_preview.caret_offset >= s && g_preview.caret_offset <= e)
+        {
+            best = run;
+            break;
+        }
+
+        dist = g_preview.caret_offset < s ? s - g_preview.caret_offset
+                                          : g_preview.caret_offset - e;
+        if (dist < best_dist)
+        {
+            best_dist = dist;
+            best = run;
+        }
+    }
+
+    if (best)
+    {
+        preview_caret_set_from_run(best, g_preview.caret_offset);
+        g_preview.caret_run.text = best->text;
+    }
+    else
+    {
+        /* Paragrafo svuotato: nessun run su cui ancorarsi, usa il box del
+         * paragrafo per non perdere la barra del caret. */
+        int h = para->h > 0 ? para->h : 20;
+
+        ZeroMemory(&g_preview.caret_run, sizeof(g_preview.caret_run));
+        g_preview.caret_run.x = para->x;
+        g_preview.caret_run.y = para->y;
+        g_preview.caret_run.h = h;
+        g_preview.caret_rc.left = para->x;
+        g_preview.caret_rc.top = para->y;
+        g_preview.caret_rc.right = para->x + 1;
+        g_preview.caret_rc.bottom = para->y + h;
+    }
+}
+
+/* Scrive il buffer di editing nell'OOXML del documento isolato e lo
+ * ridisegna: i caratteri digitati entrano nella view e nel document.xml del
+ * buffer (non solo in un overlay). Al momento di Applica sara' sufficiente
+ * estrarre l'OOXML del paragrafo 0 del buffer e applicarlo a g_doc. */
+static void preview_sync_buffer(void)
+{
+    int h;
+
+    if (!g_preview.para_doc || !g_preview.edit_text)
+        return;
+
+    if (!ld_paragraph_replace_text(g_preview.para_doc, 0, g_preview.edit_text))
+        return;
+
+    ld_clear_page_cache(g_preview.para_doc);
+    ld_render(g_preview.para_doc, document_content_width());
+
+    h = ld_height(g_preview.para_doc);
+    if (h > 0)
+        g_preview.doc_h = h;
+
+    preview_extract_cache();
+    preview_reanchor_caret();
+    preview_update_scrollbar();
+}
+
+static void preview_caret_close(void)
+{
+    g_preview.caret_active = 0;
+    g_preview.caret_offset = 0;
+    ZeroMemory(&g_preview.caret_run, sizeof(g_preview.caret_run));
+    ZeroMemory(&g_preview.caret_rc, sizeof(g_preview.caret_rc));
+    caret_release_format();
+}
+
+/* ESC con caret attivo: scarta il buffer (nessuna modifica e' ancora stata
+ * applicata a g_doc) e riporta la modale al testo originale. */
+static void preview_caret_cancel(void)
+{
+    if (g_preview.original_text)
+    {
+        free(g_preview.edit_text);
+        g_preview.edit_text = _strdup(g_preview.original_text);
+        g_preview.text_modified = 0;
+    }
+    preview_caret_close();
+    preview_update_apply_button();
+    if (g_preview.hwnd)
+        InvalidateRect(g_preview.hwnd, NULL, FALSE);
+}
+
+static void preview_caret_replace(int from, int to, const char *insert)
+{
+    int len, ins, newlen;
+    char *buf;
+
+    if (!g_preview.edit_text)
+        return;
+
+    len = (int)strlen(g_preview.edit_text);
+    if (from < 0) from = 0;
+    if (to < from) to = from;
+    if (to > len) to = len;
+    ins = insert ? (int)strlen(insert) : 0;
+    newlen = len - (to - from) + ins;
+    buf = (char *)malloc((size_t)newlen + 1);
+    if (!buf)
+        return;
+    if (from > 0)
+        memcpy(buf, g_preview.edit_text, (size_t)from);
+    if (ins > 0)
+        memcpy(buf + from, insert, (size_t)ins);
+    if (to < len)
+        memcpy(buf + from + ins, g_preview.edit_text + to, (size_t)(len - to));
+    buf[newlen] = '\0';
+    free(g_preview.edit_text);
+    g_preview.edit_text = buf;
+
+    g_preview.caret_offset = from + ins;
+
+    g_preview.text_modified =
+        !g_preview.original_text ||
+        strcmp(g_preview.edit_text, g_preview.original_text) != 0;
+
+    /* Aggiorna OOXML + view del buffer e ri-ancora il caret. */
+    preview_sync_buffer();
+    preview_update_apply_button();
+}
+
+static void preview_caret_on_char(const char *utf8)
+{
+    if (!g_preview.caret_active || !g_preview.edit_text || !utf8 || !utf8[0])
+        return;
+
+    preview_caret_replace(g_preview.caret_offset, g_preview.caret_offset, utf8);
+    preview_caret_update_pos();
+    if (g_preview.hwnd)
+        InvalidateRect(g_preview.hwnd, NULL, FALSE);
+}
+
+/* WM_CHAR: un carattere UTF-16 (con eventuale surrogate pair) -> UTF-8. */
+static void preview_caret_on_wchar(WCHAR ch)
+{
+    static WCHAR high_surrogate = 0;
+    char utf8[5];
+    int n = 0;
+
+    if (!g_preview.caret_active)
+    {
+        high_surrogate = 0;
+        return;
+    }
+    if (ch < 0x20 && ch != L'\t')
+    {
+        high_surrogate = 0;
+        return;
+    }
+    if (ch == 0x7F)
+    {
+        high_surrogate = 0;
+        return;
+    }
+    if (ch >= 0xD800 && ch <= 0xDBFF)
+    {
+        high_surrogate = ch;
+        return;
+    }
+    if (ch >= 0xDC00 && ch <= 0xDFFF)
+    {
+        unsigned long cp;
+        if (!high_surrogate)
+            return;
+        cp = 0x10000UL +
+             (((unsigned long)(high_surrogate - 0xD800)) << 10) +
+             (unsigned long)(ch - 0xDC00);
+        high_surrogate = 0;
+        utf8[0] = (char)(0xF0 | (cp >> 18));
+        utf8[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        utf8[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[3] = (char)(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+    else
+    {
+        high_surrogate = 0;
+        if (ch < 0x80)
+        {
+            utf8[0] = (char)ch;
+            n = 1;
+        }
+        else if (ch < 0x800)
+        {
+            utf8[0] = (char)(0xC0 | (ch >> 6));
+            utf8[1] = (char)(0x80 | (ch & 0x3F));
+            n = 2;
+        }
+        else
+        {
+            utf8[0] = (char)(0xE0 | (ch >> 12));
+            utf8[1] = (char)(0x80 | ((ch >> 6) & 0x3F));
+            utf8[2] = (char)(0x80 | (ch & 0x3F));
+            n = 3;
+        }
+    }
+    utf8[n] = '\0';
+    preview_caret_on_char(utf8);
+}
+
+static void preview_caret_on_key(int vk)
+{
+    int len, from, to;
+
+    if (!g_preview.caret_active || !g_preview.edit_text)
+        return;
+
+    len = (int)strlen(g_preview.edit_text);
+    switch (vk)
+    {
+    case VK_BACK:
+        if (g_preview.caret_offset <= 0)
+            return;
+        from = caret_prev_char_start(g_preview.edit_text, g_preview.caret_offset);
+        preview_caret_replace(from, g_preview.caret_offset, NULL);
+        preview_caret_update_pos();
+        break;
+    case VK_DELETE:
+        if (g_preview.caret_offset >= len)
+            return;
+        to = caret_next_char_end(g_preview.edit_text, g_preview.caret_offset, len);
+        preview_caret_replace(g_preview.caret_offset, to, NULL);
+        preview_caret_update_pos();
+        break;
+    case VK_LEFT:
+        if (g_preview.caret_offset > 0)
+            g_preview.caret_offset =
+                caret_prev_char_start(g_preview.edit_text, g_preview.caret_offset);
+        /* Il caret puo' spostarsi su un altro run: ri-aggancialo nella cache
+         * corrente (il testo non cambia, non serve riscrivere il buffer). */
+        preview_reanchor_caret();
+        break;
+    case VK_RIGHT:
+        if (g_preview.caret_offset < len)
+            g_preview.caret_offset =
+                caret_next_char_end(g_preview.edit_text, g_preview.caret_offset, len);
+        preview_reanchor_caret();
+        break;
+    default:
+        return;
+    }
+
+    if (g_preview.hwnd)
+        InvalidateRect(g_preview.hwnd, NULL, FALSE);
+}
+
+/* Converte il click (pixel client) in coordinate documento della modale:
+ * il renderer applica SetTransform(zoom), quindi logical = client / zoom;
+ * ld_draw disegna il documento a partire da content.left/top. */
+static void preview_caret_hit_test(int client_x, int client_y)
+{
+    DocView view;
+    RECT page, shadow, content, clip;
+    const LayoutParagraph *para = NULL;
+    const TextRun *run;
+    int doc_x, doc_y, run_off, offset;
+    double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
+
+    if (!g_preview.para_doc || !g_preview.cache || !g_preview.cache->valid ||
+        !g_preview.edit_text || zoom <= 0.0)
+        return;
+
+    view.cw = g_preview.cw;
+    view.ch = g_preview.ch;
+    view.scroll = g_preview.scroll;
+    view.scroll_x = 0;
+    view.page_w = g_preview.page_w;
+    view.page_left_doc = g_preview.page_left_doc;
+    /* Come la finestra principale: la geometria di layout resta a zoom 1.0,
+     * la scala la applica il renderer (SetTransform). Cosi' content.left/top
+     * sono in coordinate logiche e il click va diviso per lo zoom. */
+    view.zoom = 1.0;
+
+    layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow, &content, &clip);
+
+    doc_x = (int)((double)client_x / zoom) - content.left;
+    doc_y = (int)((double)client_y / zoom) - content.top;
+
+    run = layout_cache_find_run_at(g_preview.cache, doc_x, doc_y, &para);
+    if (!run || !para || !run->text || !run->text[0] ||
+        run->w <= 0 || run->h <= 0)
+        return;
+
+    caret_map_runs((LayoutParagraph *)para, g_preview.edit_text);
+
+    /* Il testo del run in cache e' quello ORIGINALE: dopo una modifica va
+     * misurato sul buffer edit_text (stesso intervallo char_start..char_end)
+     * per non sbagliare l'offset al click successivo. */
+    {
+        char run_text[512];
+        TextRun mapped = *run;
+        int base = run->char_start >= 0 ? run->char_start : 0;
+        int end = run->char_end >= base
+                      ? run->char_end
+                      : (int)strlen(g_preview.edit_text);
+
+        caret_utf8_slice(g_preview.edit_text, base, end, run_text, sizeof(run_text));
+        mapped.text = run_text;
+
+        run_off = caret_offset_in_run(&mapped, doc_x);
+        if (doc_x >= run->x + run->w - 1)
+            run_off = (int)strlen(run_text);
+
+        offset = base + run_off;
+        if (offset < base) offset = base;
+        if (offset > end) offset = end;
+
+        g_preview.caret_active = 1;
+        g_preview.caret_offset = offset;
+        preview_caret_set_from_run(&mapped, offset);
+        /* mapped.text punta a un buffer locale: il caret conserva solo le
+         * metriche del run, non il puntatore (tornato poi a quello in cache). */
+        g_preview.caret_run.text = run->text;
+    }
+    if (g_preview.hwnd)
+        InvalidateRect(g_preview.hwnd, NULL, FALSE);
+}
+
+/* Overlay: ridisegna il run modificato e la barra del caret con lo stesso
+ * renderer DirectWrite del documento. content e' in coordinate logiche
+ * (prima della trasformazione di zoom). */
+static void preview_caret_draw(Renderer *r, const RECT *content)
+{
+    char slice[512];
+    int run_start, run_end, x, y, h;
+    int preview_w, clear_w;
+    DwFontHandle font;
+
+    if (!r || !content || !g_preview.caret_active || !g_preview.edit_text)
+        return;
+
+    run_start = g_preview.caret_run.char_start >= 0
+                    ? g_preview.caret_run.char_start
+                    : g_preview.caret_offset;
+    run_end = g_preview.caret_run.char_end;
+    if (run_end < run_start)
+        run_end = run_start;
+
+    slice[0] = '\0';
+    if (run_end > run_start)
+        caret_utf8_slice(g_preview.edit_text, run_start, run_end,
+                         slice, sizeof(slice));
+
+    caret_ensure_format(&g_preview.caret_run);
+
+    clear_w = g_preview.caret_run.w > 0 ? g_preview.caret_run.w : 0;
+    if (g_caret_format && slice[0])
+    {
+        preview_w = caret_prefix_width(&g_preview.caret_run,
+                                       (int)strlen(slice), slice);
+        if (preview_w > clear_w)
+            clear_w = preview_w;
+    }
+
+    x = content->left + g_preview.caret_run.x;
+    y = content->top + g_preview.caret_run.y;
+    h = g_preview.caret_rc.bottom - g_preview.caret_rc.top;
+    if (h < 8)
+        h = 20;
+
+    /* Ridisegna il run solo se il testo e' cambiato: senza modifiche il
+     * documento ha gia' disegnato il testo originale e basta il caret. */
+    if (!g_preview.caret_run.text || strcmp(slice, g_preview.caret_run.text) != 0)
+    {
+        /* Copre il testo originale anche quando la modifica lo accorcia
+         * o lo svuota del tutto. */
+        r->vtbl->FillRect(r, x, y, clear_w + 4, h, RGB(255, 255, 255));
+
+        if (g_caret_format && slice[0])
+        {
+            ZeroMemory(&font, sizeof(font));
+            font.format = g_caret_format;
+            r->vtbl->DrawText(r, slice, &font, g_preview.caret_run.color,
+                              x, y, clear_w, h);
+        }
+    }
+
+    r->vtbl->FillRect(r,
+                      content->left + g_preview.caret_rc.left,
+                      content->top + g_preview.caret_rc.top,
+                      2, h, RGB(0, 0, 0));
+}
 
 static int preview_max_scroll(void)
 {
@@ -118,6 +748,19 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         preview_update_page_left();
         preview_update_scrollbar();
+
+        CreateWindowExW(0, L"BUTTON", L"Applica",
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                        0, 0, PREVIEW_BUTTON_W, PREVIEW_BUTTON_H,
+                        hwnd, (HMENU)(UINT_PTR)IDC_PREVIEW_APPLY,
+                        GetModuleHandle(NULL), NULL);
+        {
+            HWND button = GetDlgItem(hwnd, IDC_PREVIEW_APPLY);
+            if (button)
+                SendMessageW(button, WM_SETFONT,
+                             (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        }
+        preview_layout_buttons();
         return 0;
 
     case WM_SIZE:
@@ -127,6 +770,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_preview.scroll > preview_max_scroll())
             g_preview.scroll = preview_max_scroll();
         preview_update_scrollbar();
+        preview_layout_buttons();
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -160,7 +804,12 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
 
         r->vtbl->SetTransform(r, zoom, 0.0f, 0.0f, zoom, 0.0f, 0.0f);
-        r->vtbl->FillRect(r, 0, 0, g_preview.cw, g_preview.ch,
+        /* Sfondo in coordinate logiche: il rettangolo viene scalato dalla
+         * trasformazione, quindi si divide per lo zoom per coprire tutto il
+         * client anche quando zoom < 1. */
+        r->vtbl->FillRect(r, 0, 0,
+                          (int)(g_preview.cw / zoom) + 2,
+                          (int)(g_preview.ch / zoom) + 2,
                           RGB(240, 240, 242));
 
         view.cw = g_preview.cw;
@@ -169,7 +818,10 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         view.scroll_x = 0;
         view.page_w = g_preview.page_w;
         view.page_left_doc = g_preview.page_left_doc;
-        view.zoom = (double)zoom;
+        /* Geometria a zoom 1.0, come la vista principale: il renderer applica
+         * SetTransform(zoom). page_left_doc e' gia' calcolato in modo da
+         * centrare la pagina una volta applicata la trasformazione. */
+        view.zoom = 1.0;
 
         /* Se un render fosse in corso (non dovrebbe, la modale si apre solo
          * da idle) document_draw_view_para mostra la pagina bianca invece di
@@ -182,11 +834,36 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         document_draw_view_para(draw_doc, r, &view, g_preview.doc_h, draw_busy,
                                 zoom > 0.0f ? 1.0f / zoom : 1.0f, draw_para);
 
+        /* Overlay del caret della modale: stesso rettangolo contenuto usato
+         * da document_draw_view_para per posizionare il documento. */
+        {
+            RECT page, shadow, content, clip;
+            layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow,
+                                    &content, &clip);
+            preview_caret_draw(r, &content);
+        }
+
         r->vtbl->Present(r, hdc, g_preview.cw, g_preview.ch);
         r->vtbl->ResetTransform(r);
         EndPaint(hwnd, &ps);
         return 0;
     }
+
+    case WM_LBUTTONDOWN:
+        /* Il click apre/riposiziona il caret sul run sotto il punto.
+         * SetFocus e' necessario perche' il pulsante Applica puo' aver
+         * preso il focus: senza di esso WM_CHAR non arriverebbe qui. */
+        SetFocus(hwnd);
+        preview_caret_hit_test((int)(short)LOWORD(lp), (int)(short)HIWORD(lp));
+        return 0;
+
+    case WM_CHAR:
+        if (g_preview.caret_active)
+        {
+            preview_caret_on_wchar((WCHAR)wp);
+            return 0;
+        }
+        break;
 
     case WM_MOUSEWHEEL:
     {
@@ -226,11 +903,44 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
 
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDC_PREVIEW_APPLY && HIWORD(wp) == BN_CLICKED)
+        {
+            preview_on_apply_clicked(hwnd);
+            /* Il pulsante ha preso il focus: riportalo alla modale perche'
+             * l'utente possa continuare a digitare se l'apply fallisce. */
+            if (g_preview.hwnd)
+                SetFocus(hwnd);
+            return 0;
+        }
+        break;
+
     case WM_KEYDOWN:
+        /* Con il caret attivo i tasti di editing restano nella modale.
+         * ESC annulla la modifica locale (non chiude la finestra). */
+        if (g_preview.caret_active)
+        {
+            switch (wp)
+            {
+            case VK_ESCAPE:
+                preview_caret_cancel();
+                return 0;
+            case VK_BACK:
+            case VK_DELETE:
+            case VK_LEFT:
+            case VK_RIGHT:
+                preview_caret_on_key((int)wp);
+                return 0;
+            }
+        }
+
         switch (wp)
         {
         case VK_ESCAPE:
-            DestroyWindow(hwnd);
+            /* Durante un apply la chiusura deve attendere il risultato del
+             * worker: altrimenti lo stato resterebbe APPLYING. */
+            if (!g_preview.apply_pending)
+                DestroyWindow(hwnd);
             return 0;
         case VK_HOME:
             preview_set_scroll(0);
@@ -258,10 +968,12 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_CLOSE:
-        DestroyWindow(hwnd);
+        if (!g_preview.apply_pending)
+            DestroyWindow(hwnd);
         return 0;
 
     case WM_DESTROY:
+        preview_caret_close();
         if (g_preview.renderer)
         {
             g_preview.renderer->vtbl->Destroy(g_preview.renderer);
@@ -493,12 +1205,27 @@ void show_document_preview(int para_index)
         int ph = ld_height(g_preview.para_doc);
         if (ph > 0)
             g_preview.doc_h = ph;
+
+        /* Cache layout dedicata al paragrafo isolato: serve a hit-test e
+         * caret. Il para_doc vive sul thread UI, quindi l'estrazione qui e'
+         * sicura come il ld_render fatto da preview_build_para_doc. */
+        preview_extract_cache();
     }
 
-    /* Per l'anteprima del solo paragrafo: lo scroll resta a 0. Il paragrafo
-     * viene centrato verticalmente dalla traslazione applicata in
-     * document_draw_view_para (offset = top-left pagina + shift), quindi
-     * non serve spostare lo scroll. */
+    /* Buffer di lavoro del caret della modale: il testo originale viene letto
+     * da g_doc (non da para_doc) cosi' l'Applica potra' scrivere esattamente
+     * lo stesso paragrafo. */
+    if (para_index >= 0 && g_doc)
+    {
+        g_preview.original_text = ld_paragraph_get_text(g_doc, para_index);
+        if (g_preview.original_text)
+            g_preview.edit_text = _strdup(g_preview.original_text);
+    }
+
+    /* Per l'anteprima del solo paragrafo lo scroll resta a 0. Il para_doc
+     * viene disegnato dal ramo standard di document_draw_view_para
+     * (draw_para = 0, nessuna traslazione verticale): hit-test e caret usano
+     * esattamente gli stessi rettangoli/coordinate del disegno. */
 
     preview_update_page_left();
 
@@ -506,7 +1233,8 @@ void show_document_preview(int para_index)
 
     if (!CreateWindowExW(WS_EX_DLGMODALFRAME, PREVIEW_CLASS_NAME,
                          L"Documento - anteprima",
-                         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VSCROLL,
+                         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME |
+                             WS_VSCROLL | WS_CLIPCHILDREN,
                          x, y, w, h, g_hwnd, NULL,
                          GetModuleHandle(NULL), NULL))
     {
@@ -520,6 +1248,7 @@ void show_document_preview(int para_index)
             ld_destroy(g_preview.para_doc);
             g_preview.para_doc = NULL;
         }
+        preview_free_text();
         g_doc_state = DOC_STATE_IDLE;
         return;
     }
@@ -561,6 +1290,7 @@ void show_document_preview(int para_index)
         ld_destroy(g_preview.para_doc);
         g_preview.para_doc = NULL;
     }
+    preview_free_text();
 
     EnableWindow(g_hwnd, TRUE);
     SetForegroundWindow(g_hwnd);

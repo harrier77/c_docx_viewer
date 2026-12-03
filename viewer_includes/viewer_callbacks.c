@@ -127,13 +127,17 @@ static void cache_on_paragraph_start(void *user,
                                      int space_before, int space_after,
                                      int indent_left, int indent_right, int indent_first)
 {
-    (void)user;
+    LayoutCache *cache = (LayoutCache *)user;
     DLOG("[CACHE_CB] para_start id=%d pos=(%d,%d) size=(%d,%d) align=%d\n",
             id, x, y, w, h, alignment);
     fflush(stderr);
-    if (!g_layout_cache)
+    /* user != NULL permette di popolare una cache dedicata (es. la modale di
+     * anteprima) senza toccare g_layout_cache del documento principale. */
+    if (!cache)
+        cache = g_layout_cache;
+    if (!cache)
         return;
-    layout_cache_add_paragraph(g_layout_cache, NULL, id, x, y, w, h,
+    layout_cache_add_paragraph(cache, NULL, id, x, y, w, h,
                                (LayoutAlignment)alignment, line_spacing,
                                space_before, space_after,
                                indent_left, indent_right, indent_first);
@@ -143,14 +147,16 @@ static void cache_on_text_run(void *user,
                               int para_id, const char *text, int x, int y, int w, int h,
                               void *font_handle, unsigned color, int underline, int strike)
 {
-    (void)user;
+    LayoutCache *cache = (LayoutCache *)user;
     DLOG("[CACHE_CB] text_run para_id=%d text='%.20s' pos=(%d,%d) size=(%d,%d)\n",
             para_id, text ? text : "NULL", x, y, w, h);
     fflush(stderr);
-    if (!g_layout_cache)
+    if (!cache)
+        cache = g_layout_cache;
+    if (!cache)
         return;
     /* Trova il paragrafo per ID (semplificato: usa l'ultimo aggiunto) */
-    LayoutParagraph *para = g_layout_cache->root ? g_layout_cache->root->first_child : NULL;
+    LayoutParagraph *para = cache->root ? cache->root->first_child : NULL;
     while (para && para->id != para_id) {
         para = para->next_sibling;
     }

@@ -166,6 +166,7 @@ typedef struct Job
     int         ooxml;
     int         caret;      /* 1 = commit del caret inline (non dell'editor) */
     int         is_preview; /* 1 = hit-test per l'anteprima (dblclk sinistro) */
+    int         preview;    /* 1 = commit dall'anteprima modale (g_preview) */
     char       *text;
     char       *xml_text;
     unsigned    token;
@@ -213,6 +214,7 @@ typedef struct EditResult
     int         para_index; /* paragrafo modificato, usato dal rilayout incrementale */
     int         ok;
     int         caret;      /* 1 = proviene dal caret inline */
+    int         preview;    /* 1 = proviene dal pulsante Applica della modale */
     char        error[256];
 } EditResult;
 
