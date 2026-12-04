@@ -184,6 +184,8 @@ typedef struct HitResult
     char       *text;
     int         is_preview;   /* 1 se l'hit-test e' per l'anteprima (dblclk sinistro) */
     int         screen_y;     /* coordinata Y schermo del click che ha innescato l'anteprima */
+    int         para_y;       /* Y del paragrafo in coordinate documento (per posizionamento modale) */
+    int         para_h;       /* Altezza del paragrafo in coordinate documento */
 } HitResult;
 
 typedef struct RunHitResult

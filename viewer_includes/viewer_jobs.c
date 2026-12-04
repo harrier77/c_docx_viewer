@@ -227,6 +227,8 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                        r->text = text;
                        r->is_preview = j->is_preview;
                        r->screen_y = j->screen_y;
+                       r->para_y = got ? hit.y : 0;
+                       r->para_h = got ? hit.h : 0;
                        DLOG("[HIT_JOB] PostMessage WM_APP_HIT_RESULT\n");
                        PostMessageA(j->hwnd, WM_APP_HIT_RESULT, 0, (LPARAM)r);
                    }

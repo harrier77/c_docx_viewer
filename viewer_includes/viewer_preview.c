@@ -1096,10 +1096,71 @@ static void *preview_build_para_doc(int para_index, int view_h)
     }
     memcpy(w, body_open, strlen(body_open)); w += strlen(body_open);
     memcpy(w, para_xml, para_len); w += para_len;
-    if (sect_len > 0) {
+    
+    /*if (sect_len > 0) {
         *w++ = '\n';
         memcpy(w, sect_start, sect_len); w += sect_len;
-    }
+    }*/
+    
+    //fix w:top a 0 in modal window only
+    if (sect_len > 0)
+       {
+           char *sect_copy = (char *)malloc(sect_len + 1);
+           if (!sect_copy)
+               goto cleanup;
+
+           memcpy(sect_copy, sect_start, sect_len);
+           sect_copy[sect_len] = '\0';
+
+           /* Modifica il solo margine superiore OOXML del documento isolato. */
+           char *pg_mar = strstr(sect_copy, "<w:pgMar ");
+           if (!pg_mar)
+               pg_mar = strstr(sect_copy, "<w:pgMar>");
+           if (pg_mar)
+           {
+               char *top_attr = strstr(pg_mar, "w:top=");
+               if (top_attr)
+               {
+                   char *quote = top_attr + strlen("w:top=");
+                   char delimiter = *quote;
+
+                   if (delimiter == '"' || delimiter == '\'')
+                   {
+                       char *value_start = quote + 1;
+                       char *value_end = strchr(value_start, delimiter);
+
+                       if (value_end)
+                       {
+                           size_t prefix_len = (size_t)(value_start - sect_copy);
+                           size_t suffix_len = sect_len - (size_t)(value_end - sect_copy);
+
+                           char *modified = (char *)malloc(sect_len + 2);
+                           if (modified)
+                           {
+                               memcpy(modified, sect_copy, prefix_len);
+                               modified[prefix_len] = '0';
+                               memcpy(modified + prefix_len + 1, value_end, suffix_len);
+                               modified[prefix_len + 1 + suffix_len] = '\0';
+                               free(sect_copy);
+                               sect_copy = modified;
+                               sect_len = prefix_len + 1 + suffix_len;
+                           }
+                           else
+                           {
+                               /* allocation failed: keep original sect_copy */
+                           }
+                       }
+                   }
+               }
+           }
+
+           *w++ = '\n';
+           memcpy(w, sect_copy, sect_len);
+           w += sect_len;
+           free(sect_copy);
+       }
+    //end of fix to w:top
+       
     memcpy(w, body_close, strlen(body_close)); w += strlen(body_close);
     *w = '\0';
     size_t new_doc_len = (size_t)(w - new_doc_xml);
@@ -1152,7 +1213,7 @@ cleanup:
 
 /* Apre la finestra modale. Se para_index >= 0 ridisegna da zero SOLO quel
  * paragrafo in un documento isolato; altrimenti il documento completo. */
-void show_document_preview(int para_index, int screen_y)
+void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
 {
     RECT rc_main;
     int  w, h, x, y;
@@ -1192,8 +1253,36 @@ void show_document_preview(int para_index, int screen_y)
 
     GetWindowRect(g_hwnd, &rc_main);
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
-    /* Posiziona la modale in verticale all'altezza del click del mouse */
-    y = screen_y - h / 2;  // centra la modale sul punto del click
+    
+    /* Altezza area non-client superiore (frame ridimensionabile + barra titolo) */
+    int nc_top = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CYCAPTION);
+    
+    /* Posiziona la modale con l'area CLIENT allineata alla prima riga
+     * del paragrafo cliccato. Se non abbiamo para_y_doc (documento completo
+     * o nessun hit), fallback al centramento sul click. */
+    if (para_y_doc > 0 && para_index >= 0)
+    {
+        RECT rc_page, rc_shadow;
+        layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
+        double zoom = g_zoom > 0.0f ? g_zoom : 1.0;
+        /* Coordinate documento -> schermo (client area top):
+         * page_y = (screen_y * inv_zoom) - rc_page.top
+         * screen_y = (page_y + rc_page.top) * zoom
+         * Window top = client_top - nc_top
+         * para_y_doc e' il top del box paragrafo; la prima riga di testo
+         * inizia piu' in basso (spacing before + ascent). Aggiungiamo
+         * un offset di ~1 riga (24px a zoom 1.0) per allineare alla baseline. */
+        const int first_line_offset_doc = 44;  // coordinate documento, zoom 1.0
+        y = (int)((para_y_doc + first_line_offset_doc + rc_page.top) * zoom) - nc_top;
+    }
+    else
+    {
+        /* Fallback: centra sul click (coordinate client -> screen) */
+        POINT pt = { 0, screen_y_click };
+        ClientToScreen(g_hwnd, &pt);
+        y = pt.y - h / 2;
+    }
+    
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     /* Evita che la modale esca dallo schermo in basso */
@@ -1203,7 +1292,9 @@ void show_document_preview(int para_index, int screen_y)
 
     g_preview.cw = w;
     g_preview.ch = h;
-    g_preview.scroll = 90;
+    
+    g_preview.scroll = 0; /* setting of start scroll scroll in modal window*/      
+      
     g_preview.page_w = LAY->page_w > 0 ? LAY->page_w : 800;
     g_preview.zoom = g_zoom > 0.0f ? g_zoom : 1.0f;
     g_preview.doc_h = g_doc_h;
@@ -1233,9 +1324,8 @@ void show_document_preview(int para_index, int screen_y)
             if (new_h != h)
             {
                 h = new_h;
-                /* Mantieni la modale centrata sul punto del click originale */
-                y = screen_y - h / 2;
-                if (y < 0) y = 0;
+                /* Mantieni il bordo SUPERIORE fisso (allineato al paragrafo),
+                 * estendi solo verso il basso. */
                 { int screen_h = GetSystemMetrics(SM_CYSCREEN);
                   if (y + h > screen_h) y = screen_h - h;
                   if (y < 0) y = 0; }

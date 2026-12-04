@@ -68,7 +68,7 @@
 /* Prototipi delle funzioni usate dagli handler asincroni (definite nei
  * moduli viewer_*.c inclusi sopra; dichiarate qui per visibilita'). */
 void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview, int screen_y);
-void show_document_preview(int para_index, int screen_y);
+void show_document_preview(int para_index, int screen_y, int para_y);
 
 /* Handlers per messaggi asincroni (Fase 4) */
 static void handle_hit_result(HitResult *r)
@@ -98,10 +98,10 @@ static void handle_hit_result(HitResult *r)
     {
         /* Anteprima (doppio click sinistro): la modale ridisegna da zero il
          * paragrafo individuato (o il documento completo se non c'era hit). */
-        DLOG("[HIT][PREVIEW] hit=%d index=%d screen_y=%d\n", r->hit, r->index, r->screen_y);
+        DLOG("[HIT][PREVIEW] hit=%d index=%d screen_y=%d para_y=%d\n", r->hit, r->index, r->screen_y, r->para_y);
         if (r->text) ld_free_string(r->text);
         int para_index = (r->hit && r->index >= 0) ? r->index : -1;
-        show_document_preview(para_index, r->screen_y);
+        show_document_preview(para_index, r->screen_y, r->para_y);
         free(r);
         return;
     }
