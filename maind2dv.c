@@ -337,10 +337,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         viewer_paint(hwnd);
         break;
 
-    /* ---- Caret inline: click singolo apre/chiude il caret, tastiera
-     * modifica il testo con preview immediata e commit dopo il debounce. ---- */
-    case WM_LBUTTONDOWN:
+    /* ---- Click singolo: apre anteprima modale (stesso flusso doppio click).
+     * Ctrl+Click: apre/chiude caret inline sul run sotto il puntatore. ---- */
+    case WM_LBUTTONDOWN: {
+        int screen_x = (short)LOWORD(lp);
+        int screen_y = (short)HIWORD(lp);
+        BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000);
+
+        if (!ctrl) {
+            /* Click singolo -> anteprima modale */
+            caret_close();
+            if (g_doc && g_doc_state == DOC_STATE_IDLE) {
+                sync_view_scale();
+                RECT rc_page, rc_shadow;
+                layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
+                double inv_zoom = (g_zoom > 0.0f) ? (1.0 / g_zoom) : 1.0;
+                int page_x = (int)(screen_x * inv_zoom) - rc_page.left;
+                int page_y = (int)(screen_y * inv_zoom) - rc_page.top;
+                request_hit_test_for_preview(page_x, page_y, 1, screen_y);
+            }
+            return 0;
+        }
+        /* Ctrl+Click -> caret inline */
         return viewer_on_lbuttondown(hwnd, lp);
+    }
 
     case WM_KEYDOWN:
         if (g_caret_active) {
@@ -390,49 +410,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEWHEEL:
         viewer_on_mousewheel(hwnd, wp, lp);
         break;
-
-    /* WM_LBUTTONDBLCLK: doppio click sinistro -> anteprima modale del documento.
-     * L'anteprima riusa il documento gia' caricato e il renderer Direct2D
-     * (nessun RichEdit), con un proprio scroll e una propria finestra.
-     * Usa lo STESSO sistema del doppio click destro: il paragrafo viene
-     * identificato via hit-test ASINCRONO (request_hit_test -> worker ->
-     * WM_APP_HIT_RESULT), e la modale si apre con il paragrafo individuato
-     * (o, senza hit, con il documento completo). */
-    case WM_LBUTTONDBLCLK: {
-        DLOG("[LDBLCLK] WM_LBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n",
-                g_doc, g_doc_state);
-        caret_close();
-        if (g_doc && g_doc_state == DOC_STATE_IDLE) {
-            /* Converte coordinate schermo -> coordinate pagina litedocx
-             * (layout a zoom 1.0, incluso il visual padding 18,6). Identica
-             * procedura di RBUTTONDBLCLK. */
-            int screen_x = (short)LOWORD(lp);
-            int screen_y = (short)HIWORD(lp);
-
-            sync_view_scale();
-
-            RECT rc_page, rc_shadow;
-            layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
-
-            double inv_zoom = (g_zoom > 0.0f) ? (1.0 / g_zoom) : 1.0;
-            int page_x = (int)(screen_x * inv_zoom) - rc_page.left;
-            int page_y = (int)(screen_y * inv_zoom) - rc_page.top;
-
-            DLOG("[LDBLCLK] screen=(%d,%d) page=(%d,%d) zoom=%.2f page_rect=(%ld,%ld)\n",
-                    screen_x, screen_y, page_x, page_y, g_zoom,
-                    rc_page.left, rc_page.top);
-
-            /* Hit-test asincrono (stesso job del doppio click destro): il
-             * worker restituisce l'indice del paragrafo, poi WM_APP_HIT_RESULT
-             * apre la modale passando quello (flag is_preview=1). Senza hit
-             * (click su spazio) la modale mostra il documento completo. */
-            request_hit_test_for_preview(page_x, page_y, 1, screen_y);
-        }
-        else
-            DLOG("[LDBLCLK] IGNORED: g_doc=%p g_doc_state=%d (expected 0=IDLE)\n",
-                    g_doc, g_doc_state);
-        return 0;
-    }
 
     /* WM_RBUTTONDBLCLK: doppio click destro su paragrafo -> apre editor OOXML.
      * Converte coordinate schermo (pixel) -> coordinate pagina litedocx (layout a zoom 1.0).

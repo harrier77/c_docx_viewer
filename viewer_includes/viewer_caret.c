@@ -600,8 +600,8 @@ void caret_draw(Renderer *r)
 
     if (!r || !g_caret_active || g_caret_reanchor || g_render_busy) return;
     if (!g_caret_text) return;
-    DLOG("[CARET] draw active=%d offset=%d rc=(%ld,%ld)\n",
-            g_caret_active, g_caret_offset, g_caret_rc.left, g_caret_rc.top);
+    /* DLOG("[CARET] draw active=%d offset=%d rc=(%ld,%ld)\n",
+            g_caret_active, g_caret_offset, g_caret_rc.left, g_caret_rc.top); */
 
     layout_content_rect(g_doc_h, &rc_content);
 

@@ -315,6 +315,15 @@ const LayoutParagraph* layout_cache_find_paragraph_at(LayoutCache *cache, int x,
         }
     }
 
+    if (!found) {
+        DLOG("[CACHE_FIND_PARA] MISS at (%d,%d)\n", x, y);
+        const LayoutParagraph *tp = cache->root->first_child;
+        while (tp) {
+            DLOG("[CACHE_FIND_PARA]   top para id=%d box=(%d,%d,%dx%d)\n",
+                    tp->id, tp->x, tp->y, tp->w, tp->h);
+            tp = tp->next_sibling;
+        }
+    }
     return found;
 }
 

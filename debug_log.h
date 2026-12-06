@@ -8,7 +8,7 @@
  * building, no formatting and no console I/O are left in production.
  */
 #ifndef D2D_DEBUG_LOGS
-#define D2D_DEBUG_LOGS 0
+#define D2D_DEBUG_LOGS 1
 #endif
 
 #ifndef TIMING_LOGS
