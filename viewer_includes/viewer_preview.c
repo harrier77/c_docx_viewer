@@ -1284,11 +1284,8 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     }
     
     if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    /* Evita che la modale esca dallo schermo in basso */
-    { int screen_h = GetSystemMetrics(SM_CYSCREEN);
-      if (y + h > screen_h) y = screen_h - h;
-      if (y < 0) y = 0; }
+    if (y < 0) y = 0;  /* title bar sempre visibile */
+    /* Bottom clamp rimosso: la modale può uscire in basso, scrollbar gestisce il contenuto */
 
     g_preview.cw = w;
     g_preview.ch = h;
@@ -1326,9 +1323,8 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
                 h = new_h;
                 /* Mantieni il bordo SUPERIORE fisso (allineato al paragrafo),
                  * estendi solo verso il basso. */
-                { int screen_h = GetSystemMetrics(SM_CYSCREEN);
-                  if (y + h > screen_h) y = screen_h - h;
-                  if (y < 0) y = 0; }
+                if (y < 0) y = 0;  /* title bar sempre visibile */
+                /* Bottom clamp rimosso: la modale può uscire in basso */
                 g_preview.ch = h;
             }
         }
