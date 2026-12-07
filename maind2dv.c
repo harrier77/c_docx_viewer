@@ -337,8 +337,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         viewer_paint(hwnd);
         break;
 
-    /* ---- Click singolo: apre anteprima modale (stesso flusso doppio click).
-     * Ctrl+Click: apre/chiude caret inline sul run sotto il puntatore. ---- */
+    /* ---- Click singolo: apre anteprima modale (stesso flusso del doppio
+     * click di prima). Ctrl+Click: apre/chiude il caret inline sul run sotto
+     * il puntatore. ---- */
     case WM_LBUTTONDOWN: {
         int screen_x = (short)LOWORD(lp);
         int screen_y = (short)HIWORD(lp);

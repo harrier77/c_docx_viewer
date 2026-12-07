@@ -527,10 +527,6 @@ static void preview_caret_on_key(int vk)
  * ld_draw disegna il documento a partire da content.left/top. */
 static void preview_caret_hit_test(int client_x, int client_y)
 {
-    DLOG("[PREVIEW_CARET] hit_test client=(%d,%d) para_doc=%p cache=%p valid=%d edit_text=%p zoom=%.2f\n",
-            client_x, client_y, g_preview.para_doc, g_preview.cache,
-            g_preview.cache ? g_preview.cache->valid : -1,
-            g_preview.edit_text, g_preview.zoom);
     DocView view;
     RECT page, shadow, content, clip;
     const LayoutParagraph *para = NULL;
@@ -539,10 +535,8 @@ static void preview_caret_hit_test(int client_x, int client_y)
     double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
 
     if (!g_preview.para_doc || !g_preview.cache || !g_preview.cache->valid ||
-        !g_preview.edit_text || zoom <= 0.0) {
-        DLOG("[PREVIEW_CARET] early return - conditions not met\n");
+        !g_preview.edit_text || zoom <= 0.0)
         return;
-    }
 
     view.cw = g_preview.cw;
     view.ch = g_preview.ch;
@@ -555,30 +549,17 @@ static void preview_caret_hit_test(int client_x, int client_y)
      * sono in coordinate logiche e il click va diviso per lo zoom. */
     view.zoom = 1.0;
     view.top_gap = 0;
-    view.margin_y = LAYOUT_PREVIEW_MARGIN_Y;  // deve matchare la cache (6) per allineare content.top
+    view.margin_y = 0;
 
     layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow, &content, &clip);
 
     doc_x = (int)((double)client_x / zoom) - content.left;
     doc_y = (int)((double)client_y / zoom) - content.top;
-    DLOG("[PREVIEW_CARET] scroll=%d content=(%ld,%ld,%ld,%ld) doc=(%d,%d)\n",
-            g_preview.scroll, content.left, content.top, content.right, content.bottom, doc_x, doc_y);
 
     run = layout_cache_find_run_at(g_preview.cache, doc_x, doc_y, &para);
-    DLOG("[PREVIEW_CARET] find_run_at doc=(%d,%d) run=%p para=%p\n", doc_x, doc_y, run, para);
-    if (para) {
-        DLOG("[PREVIEW_CARET] para id=%d box=(%d,%d,%dx%d)\n",
-                para->id, para->x, para->y, para->w, para->h);
-    }
-    if (run) {
-        DLOG("[PREVIEW_CARET] run box=(%d,%d,%dx%d) text='%s'\n",
-                run->x, run->y, run->w, run->h, run->text ? run->text : "NULL");
-    }
     if (!run || !para || !run->text || !run->text[0] ||
-        run->w <= 0 || run->h <= 0) {
-        DLOG("[PREVIEW_CARET] no valid run found\n");
+        run->w <= 0 || run->h <= 0)
         return;
-    }
 
     caret_map_runs((LayoutParagraph *)para, g_preview.edit_text);
 
@@ -798,11 +779,19 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_NCCALCSIZE:
         if (wp) {
             NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lp;
-            /* Client area = whole window minus 1px border for resize */
+            /* Client area = whole window minus 1px border for resize. */
             InflateRect(&p->rgrc[0], -1, -1);
             return WVR_REDRAW;
         }
-        return DefWindowProcW(hwnd, msg, wp, lp);
+        /* CRITICAL: handle wParam == FALSE with the same 1px inset.
+         * Falling back to DefWindowProc here makes the initial client-rect
+         * query include the standard frame and vertical scrollbar (e.g. 1169
+         * instead of 1198). WM_SIZE caches that stale width in g_preview.cw;
+         * the later wParam == TRUE calculation widens the client without
+         * sending another WM_SIZE, so the page is centered on the wrong width
+         * and its content shifts left. Keep both branches consistent. */
+        InflateRect((RECT *)lp, -1, -1);
+        return 0;
 
     case WM_MOUSEACTIVATE:
         /* Senza WS_CAPTION la finestra non si attiva da sola al click. */
@@ -815,7 +804,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ScreenToClient(hwnd, &pt);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        
+
         /* Top 24px = drag area (simula caption), ma solo fuori dal rettangolo
          * della pagina cosi' la prima riga del testo resta cliccabile. */
         if (pt.y < 24) {
@@ -839,7 +828,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return HTCAPTION;
             }
         }
-        
+
         /* 1px border resize zones */
         if (pt.x <= 1 && pt.y <= 1) return HTTOPLEFT;
         if (pt.x >= rc.right - 1 && pt.y <= 1) return HTTOPRIGHT;
@@ -849,7 +838,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (pt.x >= rc.right - 1) return HTRIGHT;
         if (pt.y <= 1) return HTTOP;
         if (pt.y >= rc.bottom - 1) return HTBOTTOM;
-        
+
         return HTCLIENT;
     }
 
@@ -902,7 +891,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * centrare la pagina una volta applicata la trasformazione. */
         view.zoom = 1.0;
         view.top_gap = 0;
-        view.margin_y = LAYOUT_PREVIEW_MARGIN_Y;  // deve matchare la cache (6)
+        view.margin_y = 0;
 
         /* Se un render fosse in corso (non dovrebbe, la modale si apre solo
          * da idle) document_draw_view_para mostra la pagina bianca invece di
@@ -997,20 +986,15 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_KEYDOWN:
-        /* ESC chiude la modale (senza applicare).
-         * Con caret attivo: ESC annulla modifica locale. */
-        if (wp == VK_ESCAPE) {
-            if (g_preview.caret_active) {
-                preview_caret_cancel();
-            } else {
-                DestroyWindow(hwnd);
-            }
-            return 0;
-        }
+        /* Con il caret attivo i tasti di editing restano nella modale.
+         * ESC annulla la modifica locale (non chiude la finestra). */
         if (g_preview.caret_active)
         {
             switch (wp)
             {
+            case VK_ESCAPE:
+                preview_caret_cancel();
+                return 0;
             case VK_BACK:
             case VK_DELETE:
             case VK_LEFT:
@@ -1336,7 +1320,8 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     GetWindowRect(g_hwnd, &rc_main);
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
     
-    /* Con WS_POPUP + custom NCCALCSIZE non c'e' caption: nc_top = 1px border. */
+    /* Finestra WS_POPUP senza caption: il client e' la finestra meno il
+     * bordo custom di 1px (vedi WM_NCCALCSIZE). */
     int nc_top = 1;
     
     /* Posiziona la modale con l'area CLIENT allineata alla prima riga
@@ -1350,7 +1335,7 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
         /* Coordinate documento -> schermo (client area top):
          * page_y = (screen_y * inv_zoom) - rc_page.top
          * screen_y = (page_y + rc_page.top) * zoom
-         * Window top = client_top - nc_top (1px border)
+         * Window top = client_top - nc_top
          * para_y_doc e' il top del box paragrafo; la prima riga di testo
          * inizia piu' in basso (spacing before + ascent). Aggiungiamo
          * un offset di ~1 riga (24px a zoom 1.0) per allineare alla baseline. */
@@ -1433,7 +1418,8 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
 
     if (!CreateWindowExW(0, PREVIEW_CLASS_NAME,
                          L"Documento - anteprima",
-                         WS_POPUP | WS_THICKFRAME | WS_VSCROLL | WS_CLIPCHILDREN,
+                         WS_POPUP | WS_THICKFRAME |
+                             WS_VSCROLL | WS_CLIPCHILDREN,
                          x, y, w, h, g_hwnd, NULL,
                          GetModuleHandle(NULL), NULL))
     {
