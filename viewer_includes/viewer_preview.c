@@ -783,13 +783,9 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InflateRect(&p->rgrc[0], -1, -1);
             return WVR_REDRAW;
         }
-        /* CRITICAL: handle wParam == FALSE with the same 1px inset.
-         * Falling back to DefWindowProc here makes the initial client-rect
-         * query include the standard frame and vertical scrollbar (e.g. 1169
-         * instead of 1198). WM_SIZE caches that stale width in g_preview.cw;
-         * the later wParam == TRUE calculation widens the client without
-         * sending another WM_SIZE, so the page is centered on the wrong width
-         * and its content shifts left. Keep both branches consistent. */
+        /* wParam == FALSE: lp points to proposed window rect (screen coords).
+         * Inflate by -1px to match wParam == TRUE and avoid DefWindowProc
+         * adding standard frame/scrollbar insets. */
         InflateRect((RECT *)lp, -1, -1);
         return 0;
 
@@ -1317,7 +1313,11 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     if (h < 480) h = 480;
     if (h > 700) h = 700;
 
-    GetWindowRect(g_hwnd, &rc_main);
+    /* Centra orizzontalmente sull'area CLIENT di g_hwnd (in coordinate schermo),
+     * non sul WindowRect: g_hwnd ha bordi e scrollbar asimmetrici a destra,
+     * altrimenti la pagina nella modale risulterebbe spostata a destra. */
+    GetClientRect(g_hwnd, &rc_main);
+    MapWindowPoints(g_hwnd, HWND_DESKTOP, (POINT *)&rc_main, 2);
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
     
     /* Finestra WS_POPUP senza caption: il client e' la finestra meno il
