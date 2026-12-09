@@ -280,6 +280,7 @@ void layout_view_from_global(DocView *view)
     view->zoom = g_layout.zoom;
     view->top_gap = PAGE_TOP_GAP;
     view->margin_y = LAYOUT_VISUAL_MARGIN_Y;
+    view->bottom_gap = PAGE_BOTTOM_GAP;
 }
 
 void layout_view_page_rect(const DocView *view, int doc_h, RECT *page, RECT *shadow)
@@ -293,7 +294,7 @@ void layout_view_page_rect(const DocView *view, int doc_h, RECT *page, RECT *sha
     pw = (int)(view->page_w * view->zoom);
     px = (int)(view->page_left_doc * view->zoom) - view->scroll_x;
     py = pt;
-    ph = (int)((doc_h + 120) * view->zoom);
+    ph = (int)((doc_h + view->bottom_gap) * view->zoom);
 
     if (page) {
         page->left = px;
@@ -322,7 +323,7 @@ void layout_view_content_rect(const DocView *view, int doc_h, RECT *content)
     pw = (int)(view->page_w * view->zoom);
     px = (int)(view->page_left_doc * view->zoom) - view->scroll_x;
     py = pt;
-    ph = (int)((doc_h + 120) * view->zoom);
+    ph = (int)((doc_h + view->bottom_gap) * view->zoom);
 
     /* Margini interni pagina: dipendenza non lineare dallo zoom (come prima). */
     dz = view->zoom - 1.0;

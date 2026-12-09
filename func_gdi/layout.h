@@ -13,6 +13,8 @@
 #define PAGE_MAX_W        800
 #define PAGE_DESK_MARGIN   24
 #define PAGE_TOP_GAP       20
+/* Gap inferiore pagina (default). 0 = nessun gap (usato dalla modale). */
+#define PAGE_BOTTOM_GAP    120
 /* Gap superiore valido SOLO per la finestra modale di anteprima. */
 #define PAGE_PREVIEW_TOP_GAP 1
 #define PAGE_SHADOW_OFF     4
@@ -56,6 +58,7 @@ typedef struct DocView
     double zoom;            /* scala applicata dal renderer */
     int    top_gap;         /* gap superiore pagina; 0 = PAGE_TOP_GAP */
     int    margin_y;        /* margine interno pagina; 0 = LAYOUT_VISUAL_MARGIN_Y */
+    int    bottom_gap;      /* gap inferiore pagina; 0 = nessun gap */
 } DocView;
 
 Layout *layout_get(void);

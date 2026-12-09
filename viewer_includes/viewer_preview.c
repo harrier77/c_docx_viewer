@@ -124,16 +124,91 @@ static void preview_update_apply_button(void)
     EnableWindow(button, enabled);
 }
 
+/* Centro verticale (pixel client) dell'ultima riga di testo del paragrafo
+ * isolato: serve a collocare il pulsante Applica a quell'altezza, nello
+ * spazio a destra. Usa la cache layout gia' estratta per la modale. */
+static int preview_last_line_center_y(void)
+{
+    const LayoutParagraph *para = NULL;
+    const TextRun *run;
+    int line_top = 0, line_h = 20;
+    int found = 0, last_bottom = 0;
+    double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
+    DocView view;
+    RECT page, shadow, content, clip;
+
+    if (g_preview.cache && g_preview.cache->valid && g_preview.cache->root)
+        para = g_preview.cache->root->first_child;
+
+    if (para)
+    {
+        for (run = para->runs; run; run = run->next)
+        {
+            int bottom;
+
+            if (!run->text || !run->text[0] || run->h <= 0)
+                continue;
+            bottom = run->y + run->h;
+            if (!found || bottom > last_bottom)
+            {
+                found = 1;
+                last_bottom = bottom;
+                line_top = run->y;
+                line_h = run->h;
+            }
+        }
+        if (!found)
+        {
+            /* Paragrafo vuoto: usa il box del paragrafo come riga. */
+            line_top = para->y;
+            line_h = para->h > 0 ? para->h : 20;
+        }
+    }
+
+    /* content.top in coordinate documento: modale senza gap ne' margine y. */
+    view.cw = g_preview.cw;
+    view.ch = g_preview.ch;
+    view.scroll = g_preview.scroll;
+    view.scroll_x = 0;
+    view.page_w = g_preview.page_w;
+    view.page_left_doc = g_preview.page_left_doc;
+    view.zoom = 1.0;
+    view.top_gap = 0;
+    view.margin_y = 0;
+    view.bottom_gap = g_preview.para_doc ? 0 : PAGE_BOTTOM_GAP;
+
+    layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow, &content, &clip);
+
+    return (int)(((double)content.top + (double)line_top +
+                  (double)line_h / 2.0) * zoom + 0.5);
+}
+
 static void preview_layout_buttons(void)
 {
     HWND button = g_preview.hwnd ? GetDlgItem(g_preview.hwnd, IDC_PREVIEW_APPLY) : NULL;
+    int  y;
 
     if (!button)
         return;
 
+    /* Nel caso paragrafo allinea il pulsante al centro dell'ultima riga;
+     * per il documento completo resta in basso a destra come prima. */
+    if (g_preview.para_doc)
+    {
+        y = preview_last_line_center_y() - PREVIEW_BUTTON_H / 2;
+        if (y > g_preview.ch - PREVIEW_BUTTON_H)
+            y = g_preview.ch - PREVIEW_BUTTON_H;
+        if (y < 0)
+            y = 0;
+    }
+    else
+    {
+        y = g_preview.ch - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_H;
+    }
+
     MoveWindow(button,
                g_preview.cw - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_W,
-               g_preview.ch - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_H,
+               y,
                PREVIEW_BUTTON_W, PREVIEW_BUTTON_H, TRUE);
     preview_update_apply_button();
 }
@@ -332,6 +407,7 @@ static void preview_sync_buffer(void)
     preview_extract_cache();
     preview_reanchor_caret();
     preview_update_scrollbar();
+    preview_layout_buttons();
 }
 
 static void preview_caret_close(void)
@@ -550,6 +626,7 @@ static void preview_caret_hit_test(int client_x, int client_y)
     view.zoom = 1.0;
     view.top_gap = 0;
     view.margin_y = 0;
+    view.bottom_gap = g_preview.para_doc ? 0 : PAGE_BOTTOM_GAP;
 
     layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow, &content, &clip);
 
@@ -668,13 +745,12 @@ static int preview_max_scroll(void)
     double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
     int    max_s;
 
-    /* Con un solo paragrafo ridisegnato, il contenuto e' la fascia del
-     * paragrafo (non l'intero documento): niente scroll (o minimo).
-     * Se la fascia supera la vista, si permette lo scroll fino a quella. */
-    if (g_preview.para_index > 0) {
-        /* La fascia e' la stessa del documento (per ora non si ritaglia),
-         * quindi si usa la stessa formula del documento completo. */
-        content_h = (double)PAGE_PREVIEW_TOP_GAP + (double)(g_preview.doc_h + 120);
+    /* Modale con paragrafo isolato: la pagina coincide con il rettangolo del
+     * paragrafo (meno i soli bordi della finestra), quindi nessun margine
+     * inferiore. Lo scroll serve solo se la vista viene ridotta sotto
+     * l'altezza del paragrafo. */
+    if (g_preview.para_doc) {
+        content_h = (double)g_preview.doc_h;
         view_h = (double)g_preview.ch / zoom;
         max_s = (int)(content_h - view_h);
         return max_s < 0 ? 0 : max_s;
@@ -700,6 +776,7 @@ static void preview_update_scrollbar(void)
 {
     SCROLLINFO si;
     int        page_h;
+    int        content_max;
     double     zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
 
     if (!g_preview.hwnd)
@@ -709,11 +786,18 @@ static void preview_update_scrollbar(void)
     if (page_h < 1)
         page_h = 1;
 
+    /* Paragrafo isolato: altezza pagina = altezza paragrafo, senza il gap
+     * inferiore di 120 px usato dalla finestra principale. */
+    if (g_preview.para_doc)
+        content_max = g_preview.doc_h > 0 ? g_preview.doc_h - 1 : 0;
+    else
+        content_max = PAGE_PREVIEW_TOP_GAP + g_preview.doc_h + 120 - 1;
+
     ZeroMemory(&si, sizeof(si));
     si.cbSize = sizeof(si);
     si.fMask  = SIF_RANGE | SIF_PAGE | SIF_POS;
     si.nMin   = 0;
-    si.nMax   = PAGE_PREVIEW_TOP_GAP + g_preview.doc_h + 120 - 1;
+    si.nMax   = content_max;
     si.nPage  = (UINT)page_h;
     si.nPos   = g_preview.scroll;
     SetScrollInfo(g_preview.hwnd, SB_VERT, &si, TRUE);
@@ -816,6 +900,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             view.zoom = 1.0;
             view.top_gap = 0;
             view.margin_y = LAYOUT_PREVIEW_MARGIN_Y;
+            view.bottom_gap = g_preview.para_doc ? 0 : PAGE_BOTTOM_GAP;
             layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow,
                                     &content, &clip);
             if (pt.x < (int)(page.left * zoom) ||
@@ -888,6 +973,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         view.zoom = 1.0;
         view.top_gap = 0;
         view.margin_y = 0;
+        view.bottom_gap = g_preview.para_doc ? 0 : PAGE_BOTTOM_GAP;
 
         /* Se un render fosse in corso (non dovrebbe, la modale si apre solo
          * da idle) document_draw_view_para mostra la pagina bianca invece di
@@ -1071,6 +1157,55 @@ static void ensure_preview_class(void)
     g_preview_class_registered = 1;
 }
 
+/* Azzera il valore di un attributo (es. "w:top=") dentro <w:pgMar>.
+ * Riceve il frammento <w:sectPr> e la sua lunghezza (aggiornata se il buffer
+ * viene riallocato) e restituisce il puntatore, possibilmente nuovo. */
+static char *preview_zero_pgmar_attr(char *sect_copy, size_t *sect_len,
+                                     const char *attr)
+{
+    char *pg_mar;
+    char *value_attr;
+    char delimiter;
+    char *quote, *value_start, *value_end;
+    size_t prefix_len, suffix_len;
+    char *modified;
+
+    pg_mar = strstr(sect_copy, "<w:pgMar ");
+    if (!pg_mar)
+        pg_mar = strstr(sect_copy, "<w:pgMar>");
+    if (!pg_mar)
+        return sect_copy;
+
+    value_attr = strstr(pg_mar, attr);
+    if (!value_attr)
+        return sect_copy;
+
+    quote = value_attr + strlen(attr);
+    delimiter = *quote;
+    if (delimiter != '"' && delimiter != '\'')
+        return sect_copy;
+
+    value_start = quote + 1;
+    value_end = strchr(value_start, delimiter);
+    if (!value_end)
+        return sect_copy;
+
+    prefix_len = (size_t)(value_start - sect_copy);
+    suffix_len = *sect_len - (size_t)(value_end - sect_copy);
+
+    modified = (char *)malloc(*sect_len + 2);
+    if (!modified)
+        return sect_copy;
+
+    memcpy(modified, sect_copy, prefix_len);
+    modified[prefix_len] = '0';
+    memcpy(modified + prefix_len + 1, value_end, suffix_len);
+    modified[prefix_len + 1 + suffix_len] = '\0';
+    free(sect_copy);
+    *sect_len = prefix_len + 1 + suffix_len;
+    return modified;
+}
+
 /* Costruisce un documento litedocx in memoria contenente SOLO il paragrafo
  * para_index (estratto con ld_paragraph_get_ooxml, come nel doppio click
  * destro), mantenendo tutte le altre parti comuni del .docx (stili, temi,
@@ -1164,7 +1299,7 @@ static void *preview_build_para_doc(int para_index, int view_h)
         memcpy(w, sect_start, sect_len); w += sect_len;
     }*/
     
-    //fix w:top a 0 in modal window only
+    //fix w:top e w:bottom a 0 in modal window only
     if (sect_len > 0)
        {
            char *sect_copy = (char *)malloc(sect_len + 1);
@@ -1174,54 +1309,17 @@ static void *preview_build_para_doc(int para_index, int view_h)
            memcpy(sect_copy, sect_start, sect_len);
            sect_copy[sect_len] = '\0';
 
-           /* Modifica il solo margine superiore OOXML del documento isolato. */
-           char *pg_mar = strstr(sect_copy, "<w:pgMar ");
-           if (!pg_mar)
-               pg_mar = strstr(sect_copy, "<w:pgMar>");
-           if (pg_mar)
-           {
-               char *top_attr = strstr(pg_mar, "w:top=");
-               if (top_attr)
-               {
-                   char *quote = top_attr + strlen("w:top=");
-                   char delimiter = *quote;
-
-                   if (delimiter == '"' || delimiter == '\'')
-                   {
-                       char *value_start = quote + 1;
-                       char *value_end = strchr(value_start, delimiter);
-
-                       if (value_end)
-                       {
-                           size_t prefix_len = (size_t)(value_start - sect_copy);
-                           size_t suffix_len = sect_len - (size_t)(value_end - sect_copy);
-
-                           char *modified = (char *)malloc(sect_len + 2);
-                           if (modified)
-                           {
-                               memcpy(modified, sect_copy, prefix_len);
-                               modified[prefix_len] = '0';
-                               memcpy(modified + prefix_len + 1, value_end, suffix_len);
-                               modified[prefix_len + 1 + suffix_len] = '\0';
-                               free(sect_copy);
-                               sect_copy = modified;
-                               sect_len = prefix_len + 1 + suffix_len;
-                           }
-                           else
-                           {
-                               /* allocation failed: keep original sect_copy */
-                           }
-                       }
-                   }
-               }
-           }
+           /* Azzera i margini OOXML superiore e inferiore del documento
+            * isolato: la modale non deve mostrare il padding del corpo. */
+           sect_copy = preview_zero_pgmar_attr(sect_copy, &sect_len, "w:top=");
+           sect_copy = preview_zero_pgmar_attr(sect_copy, &sect_len, "w:bottom=");
 
            *w++ = '\n';
            memcpy(w, sect_copy, sect_len);
            w += sect_len;
            free(sect_copy);
        }
-    //end of fix to w:top
+    //end of fix to w:top and w:bottom
        
     memcpy(w, body_close, strlen(body_close)); w += strlen(body_close);
     *w = '\0';
@@ -1376,24 +1474,25 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
         preview_extract_cache();
     }
 
-    /* Adatta l'altezza della finestra in base all'altezza del paragrafo */
+    /* Adatta l'altezza della finestra all'altezza del paragrafo, scalata dallo
+     * zoom: lo spazio verticale coincide con il rettangolo del paragrafo,
+     * senza alcun margine inferiore residuo. +2 px sono i bordi custom (1 px
+     * sopra e 1 px sotto, vedi WM_NCCALCSIZE). */
     if (g_preview.para_doc)
     {
         int ph = ld_height(g_preview.para_doc);
         if (ph > 0)
         {
-            int new_h = ph;
-            if (new_h < 300) new_h = 300;
-            if (new_h > 700) new_h = 700;
-            if (new_h != h)
-            {
-                h = new_h;
-                /* Mantieni il bordo SUPERIORE fisso (allineato al paragrafo),
-                 * estendi solo verso il basso. */
-                if (y < 0) y = 0;  /* title bar sempre visibile */
-                /* Bottom clamp rimosso: la modale può uscire in basso */
-                g_preview.ch = h;
-            }
+            double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
+            /* Tronca (non arrotonda) cosi' la pagina disegnata copre sempre
+             * il client senza lasciare una riga grigia sul fondo. */
+            int client_h = (int)((double)ph * zoom);
+
+            if (client_h < 1)
+                client_h = 1;
+            h = client_h + 2 * nc_top;
+            g_preview.ch = client_h;
+            if (y < 0) y = 0;  /* title bar sempre visibile */
         }
     }
 
