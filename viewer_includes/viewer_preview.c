@@ -1390,6 +1390,161 @@ static char *preview_zero_pgmar_attr(char *sect_copy, size_t *sect_len,
     return modified;
 }
 
+/* Azzera un attributo specifico dentro un tag XML (es. <w:spacing ...>).
+ * Ritorna un buffer allocato con malloc (oppure NULL in caso di errore). */
+static char *preview_zero_tag_attr(char *xml, const char *tag_start,
+                                   const char *tag_end, const char *attr)
+{
+    const char *attr_pos;
+    char delimiter;
+    const char *value_start, *value_end;
+    size_t xml_len, prefix_len, suffix_len;
+    char *modified;
+
+    attr_pos = strstr(tag_start, attr);
+    if (!attr_pos || attr_pos >= tag_end)
+        return xml;
+
+    delimiter = *(attr_pos + strlen(attr));
+    if (delimiter != '"' && delimiter != '\'')
+        return xml;
+
+    value_start = attr_pos + strlen(attr) + 1;
+    value_end = strchr(value_start, delimiter);
+    if (!value_end || value_end >= tag_end)
+        return xml;
+
+    xml_len = strlen(xml);
+    prefix_len = (size_t)(value_start - xml);
+    suffix_len = xml_len - (size_t)(value_end - xml);
+
+    modified = (char *)malloc(prefix_len + 1 + suffix_len + 1);
+    if (!modified)
+        return xml;
+
+    memcpy(modified, xml, prefix_len);
+    modified[prefix_len] = '0';
+    memcpy(modified + prefix_len + 1, value_end, suffix_len);
+    modified[prefix_len + 1 + suffix_len] = '\0';
+    free(xml);
+    return modified;
+}
+
+/* Forces the paragraph's top margin (w:before) to 0 in the isolated edit modal.
+ * IMPORTANT: We must explicitly inject <w:spacing w:before="0"/> even when
+ * <w:spacing> or <w:pPr> is absent in para_xml, otherwise inherited styles
+ * (styles.xml / docDefaults) would still apply space_before and push the
+ * paragraph downwards inside the edit window, breaking alignment with the main view. */
+static char *preview_zero_para_before(const char *para_xml)
+{
+    char *copy = _strdup(para_xml);
+    if (!copy)
+        return NULL;
+
+    char *ppr = strstr(copy, "<w:pPr>");
+    if (!ppr)
+        ppr = strstr(copy, "<w:pPr ");
+
+    if (ppr)
+    {
+        char *ppr_end = strstr(ppr, "</w:pPr>");
+        char *spacing = strstr(ppr, "<w:spacing");
+        if (spacing && (!ppr_end || spacing < ppr_end) &&
+            (spacing[10] == ' ' || spacing[10] == '/' || spacing[10] == '>'))
+        {
+            char *sp_end = strchr(spacing, '>');
+            if (sp_end)
+            {
+                copy = preview_zero_tag_attr(copy, spacing, sp_end, "w:before=");
+                /* Ricalcola i puntatori dopo eventuale riallocazione */
+                ppr = strstr(copy, "<w:pPr>");
+                if (!ppr) ppr = strstr(copy, "<w:pPr ");
+                spacing = ppr ? strstr(ppr, "<w:spacing") : NULL;
+                sp_end = spacing ? strchr(spacing, '>') : NULL;
+                if (spacing && sp_end)
+                    copy = preview_zero_tag_attr(copy, spacing, sp_end, "w:beforeLines=");
+
+                ppr = strstr(copy, "<w:pPr>");
+                if (!ppr) ppr = strstr(copy, "<w:pPr ");
+                spacing = ppr ? strstr(ppr, "<w:spacing") : NULL;
+                sp_end = spacing ? strchr(spacing, '>') : NULL;
+                if (spacing && sp_end)
+                    copy = preview_zero_tag_attr(copy, spacing, sp_end, "w:beforeAutospacing=");
+
+                ppr = strstr(copy, "<w:pPr>");
+                if (!ppr) ppr = strstr(copy, "<w:pPr ");
+                spacing = ppr ? strstr(ppr, "<w:spacing") : NULL;
+                sp_end = spacing ? strchr(spacing, '>') : NULL;
+                if (spacing && sp_end)
+                {
+                    const char *has_before = strstr(spacing, "w:before=");
+                    if (!has_before || has_before >= sp_end)
+                    {
+                        const char *ins = " w:before=\"0\"";
+                        size_t ins_len = strlen(ins);
+                        size_t xml_len = strlen(copy);
+                        size_t pos = (size_t)(spacing + 10 - copy);
+                        char *mod = (char *)malloc(xml_len + ins_len + 1);
+                        if (mod)
+                        {
+                            memcpy(mod, copy, pos);
+                            memcpy(mod + pos, ins, ins_len);
+                            memcpy(mod + pos + ins_len, copy + pos, xml_len - pos + 1);
+                            free(copy);
+                            copy = mod;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            char *ppr_gt = strchr(ppr, '>');
+            if (ppr_gt)
+            {
+                const char *ins = "<w:spacing w:before=\"0\"/>";
+                size_t ins_len = strlen(ins);
+                size_t xml_len = strlen(copy);
+                size_t pos = (size_t)(ppr_gt + 1 - copy);
+                char *mod = (char *)malloc(xml_len + ins_len + 1);
+                if (mod)
+                {
+                    memcpy(mod, copy, pos);
+                    memcpy(mod + pos, ins, ins_len);
+                    memcpy(mod + pos + ins_len, copy + pos, xml_len - pos + 1);
+                    free(copy);
+                    copy = mod;
+                }
+            }
+        }
+    }
+    else
+    {
+        char *p_tag = strstr(copy, "<w:p>");
+        if (!p_tag)
+            p_tag = strstr(copy, "<w:p ");
+        char *p_gt = p_tag ? strchr(p_tag, '>') : NULL;
+        if (p_gt)
+        {
+            const char *ins = "<w:pPr><w:spacing w:before=\"0\"/></w:pPr>";
+            size_t ins_len = strlen(ins);
+            size_t xml_len = strlen(copy);
+            size_t pos = (size_t)(p_gt + 1 - copy);
+            char *mod = (char *)malloc(xml_len + ins_len + 1);
+            if (mod)
+            {
+                memcpy(mod, copy, pos);
+                memcpy(mod + pos, ins, ins_len);
+                memcpy(mod + pos + ins_len, copy + pos, xml_len - pos + 1);
+                free(copy);
+                copy = mod;
+            }
+        }
+    }
+
+    return copy;
+}
+
 /* Costruisce un documento litedocx in memoria contenente SOLO il paragrafo
  * para_index (estratto con ld_paragraph_get_ooxml, come nel doppio click
  * destro), mantenendo tutte le altre parti comuni del .docx (stili, temi,
@@ -1413,6 +1568,21 @@ static void *preview_build_para_doc(int para_index, int view_h)
         if (para_xml) ld_free_string(para_xml);
         return NULL;
     }
+
+    /* NOTA: è stato provato azzzerare w:before nel buffer OOXML (chiamando una
+     * funzione helper rimossa) per risolvere il problema dell'allineamento
+     * della modale, ma l'effetto era opposto a quello desiderato: i paragrafi
+     * con margine superiore risultavano ancora più disallineati, non meno.
+     * La causa è che la cache layout (usata per la modale) applica lo
+     * space_before dal callback "on_paragraph_start", che viene popolato
+     * dalla cache e non dal buffer OOXML. Quindi la modifica del buffer non
+     * ha alcun effetto sulla cache.
+     * Il problema dell'allineamento della modale rispetto alla pagina
+     * principale quando il paragrafo ha un margine superiore è un limite
+     * dell'implementazione attuale della cache layout, non risolvibile
+     * modificando solo il buffer OOXML. Per risolvere il problema bisogna
+     * agire sulla cache layout (preview_extract_cache o layout_cache.c),
+     * non sul buffer OOXML. */
 
     mz_zip_zero_struct(&src);
     mz_zip_zero_struct(&dst);
@@ -1460,13 +1630,20 @@ static void *preview_build_para_doc(int para_index, int view_h)
     const char *body_open = "\n<w:body>\n";
     const char *body_close = "\n</w:body>\n</w:document>";
 
-    size_t para_len = strlen(para_xml);
+    /* Strip paragraph top margin (w:before) so the edit modal starts the text at y=0,
+     * matching para_y_doc in the main window without double-applying space_before. */
+    char *para_xml_zeroed = preview_zero_para_before(para_xml);
+    const char *para_use = para_xml_zeroed ? para_xml_zeroed : para_xml;
+    size_t para_len = strlen(para_use);
     size_t tag_len = doc_tag_len > 0 ? doc_tag_len : strlen(fallback_doc_tag);
     size_t new_doc_cap = strlen(xml_hdr) + tag_len + strlen(body_open) +
                          para_len + 1 + sect_len + strlen(body_close) + 1;
     char *new_doc_xml = (char *)malloc(new_doc_cap);
     if (!new_doc_xml)
+    {
+        if (para_xml_zeroed) free(para_xml_zeroed);
         goto cleanup;
+    }
 
     char *w = new_doc_xml;
     memcpy(w, xml_hdr, strlen(xml_hdr)); w += strlen(xml_hdr);
@@ -1476,7 +1653,8 @@ static void *preview_build_para_doc(int para_index, int view_h)
         memcpy(w, fallback_doc_tag, tag_len); w += tag_len;
     }
     memcpy(w, body_open, strlen(body_open)); w += strlen(body_open);
-    memcpy(w, para_xml, para_len); w += para_len;
+    memcpy(w, para_use, para_len); w += para_len;
+    if (para_xml_zeroed) free(para_xml_zeroed);
     
     /*if (sect_len > 0) {
         *w++ = '\n';
