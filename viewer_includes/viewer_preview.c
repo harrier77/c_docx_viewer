@@ -1556,40 +1556,18 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     GetClientRect(g_hwnd, &rc_main);
     MapWindowPoints(g_hwnd, HWND_DESKTOP, (POINT *)&rc_main, 2);
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
-    
+
     /* Finestra WS_POPUP senza caption: il client e' la finestra meno il
      * bordo custom di 1px (vedi WM_NCCALCSIZE). */
     int nc_top = 1;
-    
-    /* Posiziona la modale con l'area CLIENT allineata alla prima riga
-     * del paragrafo cliccato. Se non abbiamo para_y_doc (documento completo
-     * o nessun hit), fallback al centramento sul click. */
-    if (para_y_doc > 0 && para_index >= 0)
-    {
-        RECT rc_page, rc_shadow;
-        layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
-        double zoom = g_zoom > 0.0f ? g_zoom : 1.0;
-        /* Coordinate documento -> schermo (client area top):
-         * page_y = (screen_y * inv_zoom) - rc_page.top
-         * screen_y = (page_y + rc_page.top) * zoom
-         * Window top = client_top - nc_top
-         * para_y_doc e' il top del box paragrafo; la prima riga di testo
-         * inizia piu' in basso (spacing before + ascent). Aggiungiamo
-         * un offset di ~1 riga (24px a zoom 1.0) per allineare alla baseline. */
-        const int first_line_offset_doc = 44;  // coordinate documento, zoom 1.0
-        y = (int)((para_y_doc + first_line_offset_doc + rc_page.top) * zoom) - nc_top;
-    }
-    else
-    {
-        /* Fallback: centra sul click (coordinate client -> screen) */
-        POINT pt = { 0, screen_y_click };
-        ClientToScreen(g_hwnd, &pt);
-        y = pt.y - h / 2;
-    }
-    
+
+    /* La coordinata Y viene calcolata dopo la creazione di para_doc e della
+     * sua cache layout, perché serve l'offset effettivo della prima riga di
+     * testo (non un valore hardcoded) e le coordinate documento del paragrafo.
+     * Qui si lascia y = 0; verrà ricalcolato poco prima di CreateWindowExW. */
+    y = 0;
+
     if (x < 0) x = 0;
-    if (y < 0) y = 0;  /* title bar sempre visibile */
-    /* Bottom clamp rimosso: la modale può uscire in basso, scrollbar gestisce il contenuto */
 
     g_preview.cw = w;
     g_preview.ch = h;
@@ -1634,6 +1612,28 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
             if (y < 0) y = 0;  /* title bar sempre visibile */
         }
     }
+
+    /* Posiziona la modale con l'area CLIENT allineata al top del paragrafo
+     * cliccato nella finestra principale, in coordinate schermo e scalato
+     * per lo zoom corrente. Nella modale il para_doc ha top_gap = 0 e
+     * margin_y = 0, quindi il suo top coincide con il top del client. */
+    if (para_y_doc >= 0 && para_index >= 0)
+    {
+        RECT rc_page, rc_shadow;
+        layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
+        double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+
+        y = rc_main.top + (int)(((double)para_y_doc + (double)rc_page.top) * zoom + 0.5) - nc_top;
+    }
+    else
+    {
+        /* Fallback: centra sul click (coordinate client -> screen) */
+        POINT pt = { 0, screen_y_click };
+        ClientToScreen(g_hwnd, &pt);
+        y = pt.y - h / 2;
+    }
+
+    if (y < 0) y = 0;  /* title bar sempre visibile */
 
     /* Buffer di lavoro del caret della modale: il testo originale viene letto
      * da g_doc (non da para_doc) cosi' l'Applica potra' scrivere esattamente
