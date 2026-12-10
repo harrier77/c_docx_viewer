@@ -107,7 +107,9 @@ void layout_zoom_view(double z_old, double z_new, int doc_h);
 int  layout_content_width(void);
 int  layout_page_top(void);
 int  layout_max_scroll(int doc_h);
-
+/* Variante per il ramo D2D (scroll in px di layout): limita col viewport
+ * espresso in unita' di layout (ch / view_scale). */
+int  layout_max_scroll_view(int doc_h);
 void layout_update_scrollbars(HWND hwnd, int doc_h);
 
 void layout_page_rect(int doc_h, RECT *page, RECT *shadow);

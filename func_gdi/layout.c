@@ -80,6 +80,21 @@ int layout_max_scroll(int doc_h)
     return max_s < 0 ? 0 : max_s;
 }
 
+/* Limite di scroll VERTICALE per il ramo D2D: LAY->scroll vive in pixel di
+ * LAYOUT e il renderer li moltiplica per view_scale (= g_zoom). L'area
+ * finestra visibile in unita' di layout e' ch / view_scale (non ch), quindi
+ * oltre lo zoom 100% il limite deve essere (doc_h + 120) - ch/view_scale:
+ * col limite classico (doc_h + 120 - ch) lo scroll non arriva mai alla fine
+ * del documento e l'ultima porzione resta fuori dalla finestra.
+ * Nel ramo GDI view_scale == 1.0 e il valore coincide con layout_max_scroll.
+ */
+int layout_max_scroll_view(int doc_h)
+{
+    double sc = g_layout.view_scale > 0.0 ? g_layout.view_scale : 1.0;
+    int max_s = (doc_h + 120) - (int)(g_layout.ch / sc + 0.5);
+    return max_s < 0 ? 0 : max_s;
+}
+
 void layout_set_view_scale(double scale)
 {
     if (scale <= 0.0)
@@ -180,8 +195,11 @@ void layout_pan(int dx_screen, int dy_screen, int doc_h)
                            -(double)dx_screen / sc, lo, hi);
     }
     if (dy_screen) {
+        /* Ramo D2D: il limite di scroll verticale va calcolato col viewport
+         * in unita' di layout (ch / view_scale), altrimenti oltre lo zoom
+         * 100% lo scroll non arriva alla fine del documento. */
         apply_scroll_delta(&g_layout.scroll, &g_layout.pan_rem_y,
-                           -(double)dy_screen / sc, 0, layout_max_scroll(doc_h));
+                           -(double)dy_screen / sc, 0, layout_max_scroll_view(doc_h));
     }
 }
 
@@ -208,18 +226,21 @@ void layout_zoom_view(double z_old, double z_new, int doc_h)
                        (pc - (double)g_layout.scroll_x) * (1.0 - r), lo, hi);
 
     /* Y: resta fermo il contenuto al centro della vista.
-     * scroll_new = scroll_old + (ch/2) * (1/z_old - 1/z_new). */
+     * scroll_new = scroll_old + (ch/2) * (1/z_old - 1/z_new).
+     * Limite di max in unita' di layout (diviso per lo zoom): con il limite
+     * in pixel schermo la correzione dello zoom non arriverebbe mai alla
+     * fine del documento oltre lo zoom 100%. */
     cy = 0.5 * (double)g_layout.ch;
     apply_scroll_delta(&g_layout.scroll, &g_layout.pan_rem_y,
                        cy * (1.0 / z_old - 1.0 / z_new),
-                       0, layout_max_scroll(doc_h));
+                       0, layout_max_scroll_view(doc_h));
 }
 
 void layout_update_scrollbars(HWND hwnd, int doc_h)
 {
     SCROLLINFO si;
     int page_content_h = doc_h + 120;
-    int max_s = page_content_h - g_layout.ch;
+    int max_s = layout_max_scroll_view(doc_h);
 
     if (max_s < 0)
         max_s = 0;

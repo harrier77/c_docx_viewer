@@ -138,14 +138,16 @@ static void viewer_on_vscroll(HWND hwnd, WPARAM wp)
     SCROLLINFO si;
     int old_s = LAY->scroll;
     int doc_h = g_doc_h;
-    int max_s = (doc_h + 120) - LAY->ch;
-    if (max_s < 0) max_s = 0;
+    int max_s = layout_max_scroll_view(doc_h);
+    /* Pagina espressa in unita' di layout (px schermio / view_scale). */
+    int page_layout = (int)((LAY->ch / (g_zoom > 0.0f ? (double)g_zoom : 1.0)) + 0.5);
+    if (page_layout < 1) page_layout = 1;
 
     switch (LOWORD(wp)) {
     case SB_LINEUP:   LAY->scroll -= 30; break;
     case SB_LINEDOWN: LAY->scroll += 30; break;
-    case SB_PAGEUP:   LAY->scroll -= LAY->ch / 2; break;
-    case SB_PAGEDOWN: LAY->scroll += LAY->ch / 2; break;
+    case SB_PAGEUP:   LAY->scroll -= page_layout / 2; break;
+    case SB_PAGEDOWN: LAY->scroll += page_layout / 2; break;
     case SB_THUMBTRACK:
         ZeroMemory(&si, sizeof(si));
         si.cbSize = sizeof(si);
@@ -238,10 +240,14 @@ static void viewer_on_mousewheel(HWND hwnd, WPARAM wp, LPARAM lp)
         return;
     }
 
-    /* Scroll verticale normale */
+    /* Scroll verticale normale.
+     * Il limite va calcolato in unita' di layout: LAY->scroll vive in px di
+     * layout e il renderer li moltiplica per g_zoom, quindi il viewport
+     * visibile in unita' di layout e' ch / zoom, non ch. Con il vecchio
+     * limite (doc_h + 120 - ch) oltre lo zoom 100% lo scroll non arrivava
+     * mai alla fine del documento. */
     int doc_h = g_doc_h;
-    int max_s = (doc_h + 120) - LAY->ch;
-    if (max_s < 0) max_s = 0;
+    int max_s = layout_max_scroll_view(doc_h);
     LAY->scroll -= delta / 3;
     if (LAY->scroll < 0) LAY->scroll = 0;
     if (LAY->scroll > max_s) LAY->scroll = max_s;
