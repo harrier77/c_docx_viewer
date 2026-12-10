@@ -69,6 +69,8 @@
  * moduli viewer_*.c inclusi sopra; dichiarate qui per visibilita'). */
 void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview, int screen_y);
 void show_document_preview(int para_index, int screen_y, int para_y);
+void preview_follow_main(void);
+int g_preview_hwnd_open(void);
 
 /* Handlers per messaggi asincroni (Fase 4) */
 static void handle_hit_result(HitResult *r)
@@ -331,6 +333,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_SIZE:
         viewer_on_size(hwnd, wp, lp);
+        /* Se la modale di anteprima e' aperta, la ri-allinea alla finestra
+         * principale: ridimensiona e ricalcola la centratura orizzontale
+         * (stessa formula di show_document_preview) mantenendo l'altezza. */
+        if (g_preview_hwnd_open())
+            preview_follow_main();
         break;
 
     case WM_PAINT:

@@ -8,6 +8,14 @@
 /* Forward declarations for editor functions */
 extern void begin_paragraph_edit_at_index(int index);
 extern void show_run_viewer(int para_index, const ld_run_hit *hit, const char *run_text);
+/* Definita in viewer_preview.c (incluso dopo viewer_input.c da maind2dv.c):
+ * riallinea la modale di anteprima (se aperta) alla finestra principale. */
+extern void preview_follow_main(void);
+
+/* Forward: stato della modale di anteprima (definito in viewer_preview.c).
+ * Usato per verificare se la finestra e' aperta prima di chiamare
+ * preview_follow_main() dopo un cambio di zoom o di scroll_x. */
+extern int g_preview_hwnd_open(void);
 
 static void invalidate_doc_area(HWND hwnd)
 {
@@ -206,6 +214,11 @@ static void viewer_on_mousewheel(HWND hwnd, WPARAM wp, LPARAM lp)
         layout_zoom_view((double)old_zoom, (double)new_zoom, g_doc_h);
         SetScrollPos(hwnd, SB_VERT, LAY->scroll, TRUE);
         invalidate_doc_area(hwnd);
+        /* Se la modale di anteprima e' aperta, la ri-allinea: la sua larghezza
+         * (client = pagina al nuovo zoom + padding) e' ricalcolata centrata
+         * sull'area client della main, cosi' la pagina resta allineata. */
+        if (g_preview_hwnd_open())
+            preview_follow_main();
         return;
     }
 
@@ -216,6 +229,12 @@ static void viewer_on_mousewheel(HWND hwnd, WPARAM wp, LPARAM lp)
         layout_pan(delta / 3, 0, g_doc_h);
         SetScrollPos(hwnd, SB_VERT, LAY->scroll, TRUE);
         invalidate_doc_area(hwnd);
+        /* Pan orizzontale della main: la modale (che mostra il solo paragrafo
+         * isolato, senza scroll_x) non segue lo scroll orizzontale, ma la sua
+         * posizione X resta centrata sul client della main. Riallinea per
+         * coerenza anche se scroll_x e' cambiato. */
+        if (g_preview_hwnd_open())
+            preview_follow_main();
         return;
     }
 

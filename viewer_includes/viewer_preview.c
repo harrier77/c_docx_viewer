@@ -59,6 +59,16 @@ static int          g_preview_class_registered = 0;
 static void preview_update_scrollbar(void);
 static void preview_extract_cache(void);
 static void preview_sync_buffer(void);
+static void preview_update_page_left(void);
+static void preview_layout_buttons(void);
+
+/* Helper pubblico per altri moduli (inclusi prima di viewer_preview.c nel
+ * build unity): indica se la finestra di anteprima e' attualmente aperta.
+ * Evita di esporre la struttura g_preview (che resta statica). */
+int g_preview_hwnd_open(void)
+{
+    return g_preview.hwnd != NULL;
+}
 
 /* La cache layout del paragrafo isolato serve solo al caret della modale:
  * viene popolata in show_document_preview (il para_doc e' creato e
@@ -826,6 +836,60 @@ static void preview_update_page_left(void)
         ((double)g_preview.cw - (double)g_preview.page_w * zoom) / (2.0 * zoom);
 }
 
+/* Ricalcola la larghezza orizzontale della modale (client = pagina al
+ * corrente zoom + 2 * PREVIEW_SIDE_PADDING) e la riposiziona centrata
+ * sull'area client di g_hwnd, cosi' che la pagina della modale resti
+ * allineata a quella della finestra principale (stesso centro).
+ * Chiamare dopo ogni cambio di zoom, di scroll_x e di dimensione della main
+ * (con g_preview.hwnd != NULL). L'altezza della modale e' mantenuta invariata. */
+void preview_follow_main(void)
+{
+    int w, x, y, cur_h;
+    RECT wr, rc_main;
+
+    if (!g_preview.hwnd || !g_hwnd)
+        return;
+
+    /* Larghezza desiderata: pagina al zoom corrente + 2 * PREVIEW_SIDE_PADDING.
+     * Stessa formula usata in show_document_preview per coerenza. */
+    {
+        double zoom    = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+        int    page_px = (int)((double)(g_preview.page_w > 0 ? g_preview.page_w : 800) * zoom + 0.5);
+
+        w = page_px + 2 * PREVIEW_SIDE_PADDING;
+        if (w < 420) w = 420;
+    }
+
+    /* Altezza (finestra, bordi inclusi) invariata rispetto all'apertura. */
+    GetWindowRect(g_preview.hwnd, &wr);
+    cur_h = wr.bottom - wr.top;
+
+    /* Y: invariato (mantenuto dal SetWindowPos, SWP_NOMOVE non e' usato).
+     * Prendiamo l'attuale Y screen per non spostare la modale verticalmente. */
+    y = wr.top;
+
+    /* X: centrato sull'area client di g_hwnd (stesso calcolo di
+     * show_document_preview): con client della modale stretto quanto la pagina
+     * (+2*PREVIEW_SIDE_PADDING), la pagina della modale resta centrata nello
+     * stesso punto della pagina della finestra principale. */
+    GetClientRect(g_hwnd, &rc_main);
+    MapWindowPoints(g_hwnd, HWND_DESKTOP, (POINT *)&rc_main, 2);
+    x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
+    if (x < 0) x = 0;
+
+    g_preview.cw = w;
+    preview_update_page_left();
+    preview_update_scrollbar();
+    preview_layout_buttons();
+
+    /* Ridimensiona e riposiziona: X, larghezza cambiano; Y e altezza restano. */
+    SetWindowPos(g_preview.hwnd, NULL, x, y, w, cur_h,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+
+    if (g_preview.hwnd && IsWindow(g_preview.hwnd))
+        InvalidateRect(g_preview.hwnd, NULL, TRUE);
+}
+
 static void preview_update_scrollbar(void)
 {
     SCROLLINFO si;
@@ -903,6 +967,10 @@ static void preview_teardown(void)
 
     g_preview.hwnd = NULL;
 
+    /* Bottone Applica nascosto: distruggerlo qui impedirebbe a
+     * preview_try_apply_shortcut() (Ctrl+S) di riusarlo; se la funzione
+     * torna, bastera' restituire WS_VISIBLE alla CreateWindowExW qui sopra. */
+
     /* Il lock dell'anteprima era EDITOR per tutta la durata della finestra.
      * APPLYING resta invece di competenza di handle_edit_applied(): non va
      * forzato a IDLE mentre un job di apply e' ancora in volo. */
@@ -945,7 +1013,12 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         preview_update_scrollbar();
 
         CreateWindowExW(0, L"BUTTON", L"Applica",
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                        /* WS_VISIBLE rimosso: il bottone non va piu' mostrato.
+                         * Si crea comunque (senza tab stop) perche' la sua
+                         * logica resta attiva via preview_try_apply_shortcut()
+                         * (Ctrl+S) e i codici di layout/disabilitazione sono
+                         * invariati (GetDlgItem NULL => no-op). */
+                        WS_CHILD | BS_PUSHBUTTON,
                         0, 0, PREVIEW_BUTTON_W, PREVIEW_BUTTON_H,
                         hwnd, (HMENU)(UINT_PTR)IDC_PREVIEW_APPLY,
                         GetModuleHandle(NULL), NULL);
@@ -1523,14 +1596,14 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     if (h > 700) h = 700;
 
     /* Larghezza = solo lo spazio realmente necessario: larghezza della pagina
-     * bianca al zoom corrente piu' un margine simmetrico ai due lati. Il
-     * margine sinistro ospita il pulsante Applica (larghezza + gap), quello
-     * destro resta uguale per simmetria. Non ci si allarga fino alla finestra
-     * principale: la preview resta stretta. */
+     * bianca al zoom corrente piu' un piccolo margine simmetrico ai due lati.
+     * Il margine era calcolato per ospitare il pulsante Applica a sinistra;
+     * con il bottone disattivato le fasce grigie sono ridotte a quasi zero.
+     * Non ci si allarga fino alla finestra principale: la preview resta stretta. */
     {
         double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
         int page_px = (int)((double)(LAY->page_w > 0 ? LAY->page_w : 800) * zoom + 0.5);
-        int side = PREVIEW_BUTTON_W + PREVIEW_BUTTON_MARGIN + PREVIEW_SIDE_PADDING;
+        int side = PREVIEW_SIDE_PADDING;
 
         w = page_px + 2 * side;
         if (w < 420) w = 420;
@@ -1550,12 +1623,17 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
         }
     }
 
-    /* Centra orizzontalmente sull'area CLIENT di g_hwnd (in coordinate schermo),
-     * non sul WindowRect: g_hwnd ha bordi e scrollbar asimmetrici a destra,
-     * altrimenti la pagina nella modale risulterebbe spostata a destra. */
+    /* Centra orizzontalmente sull'area CLIENT di g_hwnd (in coordinate
+     * schermo), non sul WindowRect: g_hwnd ha bordi e scrollbar asimmetrici a
+     * destra, altrimenti la pagina nella modale risulterebbe spostata a destra.
+     * L'allineamento orizzontale rispetto alla pagina della finestra principale
+     * lo garantisce preview_update_page_left(): la modale e' stretta quanto la
+     * pagina (+2*PREVIEW_SIDE_PADDING), quindi con client centrato sull'area
+     * client della main anche la pagina della modale lo e' (stesso centro). */
     GetClientRect(g_hwnd, &rc_main);
     MapWindowPoints(g_hwnd, HWND_DESKTOP, (POINT *)&rc_main, 2);
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
+    if (x < 0) x = 0;
 
     /* Finestra WS_POPUP senza caption: il client e' la finestra meno il
      * bordo custom di 1px (vedi WM_NCCALCSIZE). */
@@ -1566,8 +1644,6 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
      * testo (non un valore hardcoded) e le coordinate documento del paragrafo.
      * Qui si lascia y = 0; verrà ricalcolato poco prima di CreateWindowExW. */
     y = 0;
-
-    if (x < 0) x = 0;
 
     g_preview.cw = w;
     g_preview.ch = h;
