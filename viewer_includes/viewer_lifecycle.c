@@ -93,6 +93,13 @@ static void viewer_on_destroy(void)
      * creato i documenti (COM/GDI hanno affinità di thread). Non si attende:
      * un layout in corso non deve bloccare la chiusura. */
     g_shutdown = 1;
+
+    /* L'anteprima e' modeless: puo' essere ancora aperta. Va chiusa PRIMA di
+     * dispose_doc(), perche' il suo buffer (original_text) e il disegno del
+     * documento completo leggono g_doc. preview_teardown() vede g_shutdown=1
+     * e non tenta di invalidare/riprendere render sulla finestra principale. */
+    close_document_preview();
+
     if (g_doc) {
         dispose_doc(g_doc);
         g_doc = NULL;

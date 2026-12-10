@@ -364,6 +364,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_KEYDOWN:
+        /* Ctrl+S con l'anteprima aperta: esegue l'Applica della preview.
+         * La finestra di anteprima e' modeless, quindi il focus puo' essere
+         * sulla main; senza questo ramo la shortcut funzionerebbe solo con
+         * il focus sulla preview. */
+        if (g_preview.hwnd && wp == 'S' &&
+            (GetKeyState(VK_CONTROL) & 0x8000)) {
+            preview_try_apply_shortcut();
+            return 0;
+        }
         if (g_caret_active) {
             caret_on_key((int)wp);
             return 0;
@@ -493,6 +502,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         viewer_on_command(hwnd, wp);
         return 0;
+
+    case WM_CLOSE:
+        /* Shutdown ordinato: l'anteprima e' modeless e puo' essere ancora
+         * aperta. Va chiusa PRIMA che la finestra principale venga distrutta
+         * e g_doc liberato. g_shutdown impedisce a preview_teardown() di
+         * riprendere render/invalidare la main durante la chiusura. */
+        g_shutdown = 1;
+        close_document_preview();
+        /* DefWindowProc(WM_CLOSE) -> DestroyWindow; il fallthrough finale
+         * ritornerebbe 0 lasciando la finestra aperta. */
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_DESTROY:
         viewer_on_destroy();

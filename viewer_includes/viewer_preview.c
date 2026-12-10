@@ -1,5 +1,9 @@
 /*
- * viewer_preview.c - finestra modale di anteprima del documento (Direct2D).
+ * viewer_preview.c - finestra non modale di anteprima del documento (Direct2D).
+ *
+ * La finestra e' modeless: la mutua esclusione con la finestra principale e'
+ * garantita dal lock g_doc_state == DOC_STATE_EDITOR, non da un ciclo
+ * messaggi annidato ne' da EnableWindow(g_hwnd, FALSE).
  *
  * Modulo del viewer d2dview. Incluso da maind2dv.c (build unity):
  * condivide tipi, macro e stato globale definiti nel file principale.
@@ -45,9 +49,12 @@ static PreviewState g_preview;
 static int          g_preview_class_registered = 0;
 
 #define IDC_PREVIEW_APPLY       2001
-#define PREVIEW_BUTTON_W        90
-#define PREVIEW_BUTTON_H        28
-#define PREVIEW_BUTTON_MARGIN   12
+#define PREVIEW_BUTTON_W        72
+#define PREVIEW_BUTTON_H        22
+#define PREVIEW_BUTTON_MARGIN   8
+/* Padding simmetrico ai lati della pagina: a sinistra deve contenere il
+ * pulsante Applica (larghezza + margine), a destra resta simmetrico. */
+#define PREVIEW_SIDE_PADDING    10
 
 static void preview_update_scrollbar(void);
 static void preview_extract_cache(void);
@@ -183,16 +190,41 @@ static int preview_last_line_center_y(void)
                   (double)line_h / 2.0) * zoom + 0.5);
 }
 
+/* Bordo sinistro della "pagina bianca" in pixel client, con lo stesso calcolo
+ * usato dal paint (zoom applicato, nessun margine/gap). Serve a posizionare
+ * il pulsante Applica subito a sinistra dell'area bianca. */
+static int preview_page_left_client(void)
+{
+    DocView view;
+    RECT page, shadow, content, clip;
+    double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
+
+    view.cw = g_preview.cw;
+    view.ch = g_preview.ch;
+    view.scroll = g_preview.scroll;
+    view.scroll_x = 0;
+    view.page_w = g_preview.page_w;
+    view.page_left_doc = g_preview.page_left_doc;
+    view.zoom = 1.0;
+    view.top_gap = 0;
+    view.margin_y = 0;
+    view.bottom_gap = g_preview.para_doc ? 0 : PAGE_BOTTOM_GAP;
+
+    layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow, &content, &clip);
+
+    return (int)((double)page.left * zoom + 0.5);
+}
+
 static void preview_layout_buttons(void)
 {
     HWND button = g_preview.hwnd ? GetDlgItem(g_preview.hwnd, IDC_PREVIEW_APPLY) : NULL;
-    int  y;
+    int  x, y;
 
     if (!button)
         return;
 
     /* Nel caso paragrafo allinea il pulsante al centro dell'ultima riga;
-     * per il documento completo resta in basso a destra come prima. */
+     * per il documento completo resta in basso come prima. */
     if (g_preview.para_doc)
     {
         y = preview_last_line_center_y() - PREVIEW_BUTTON_H / 2;
@@ -206,9 +238,13 @@ static void preview_layout_buttons(void)
         y = g_preview.ch - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_H;
     }
 
-    MoveWindow(button,
-               g_preview.cw - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_W,
-               y,
+    /* A sinistra, appena fuori dal bordo sinistro della pagina bianca.
+     * Se lo spazio e' insufficiente resta dentro il client (x >= 2). */
+    x = preview_page_left_client() - PREVIEW_BUTTON_MARGIN - PREVIEW_BUTTON_W;
+    if (x < 2)
+        x = 2;
+
+    MoveWindow(button, x, y,
                PREVIEW_BUTTON_W, PREVIEW_BUTTON_H, TRUE);
     preview_update_apply_button();
 }
@@ -261,6 +297,24 @@ static void preview_on_apply_clicked(HWND hwnd)
         preview_update_apply_button();
     }
     ld_free_string(xml);
+}
+
+/* Ctrl+S: esegue la stessa azione del pulsante Applica. Gestito solo mentre
+ * la finestra di anteprima e' aperta; la funzione e' richiamata sia da
+ * preview_proc sia dal wnd_proc principale (la finestra e' modeless e il
+ * focus puo' essere sulla main). Ritorna 1 se la shortcut e' stata gestita. */
+int preview_try_apply_shortcut(void)
+{
+    if (!g_preview.hwnd)
+        return 0;
+
+    preview_on_apply_clicked(g_preview.hwnd);
+
+    /* Come per il click sul pulsante: il focus torna alla preview per poter
+     * continuare a digitare se l'apply fallisce. */
+    if (g_preview.hwnd)
+        SetFocus(g_preview.hwnd);
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -820,6 +874,61 @@ static void preview_set_scroll(int scroll)
     }
 }
 
+/* Teardown completo della finestra di anteprima.
+ *
+ * Prima era eseguito dopo il ciclo messaggi modale di show_document_preview;
+ * ora la finestra e' modeless, quindi la pulizia avviene qui, invocata da
+ * WM_DESTROY sia per la chiusura dell'utente sia per DestroyWindow() fatto
+ * da handle_edit_applied() al termine dell'Applica.
+ *
+ * Ordine: caret, renderer, para_doc, buffer/cache, stato. Il renderer viene
+ * distrutto una sola volta (WM_DESTROY non lo fa piu' separatamente). */
+static void preview_teardown(void)
+{
+    int was_open = (g_preview.hwnd != NULL);
+
+    preview_caret_close();
+
+    if (g_preview.renderer)
+    {
+        g_preview.renderer->vtbl->Destroy(g_preview.renderer);
+        g_preview.renderer = NULL;
+    }
+    if (g_preview.para_doc)
+    {
+        ld_destroy(g_preview.para_doc);
+        g_preview.para_doc = NULL;
+    }
+    preview_free_text();
+
+    g_preview.hwnd = NULL;
+
+    /* Il lock dell'anteprima era EDITOR per tutta la durata della finestra.
+     * APPLYING resta invece di competenza di handle_edit_applied(): non va
+     * forzato a IDLE mentre un job di apply e' ancora in volo. */
+    if (g_doc_state == DOC_STATE_EDITOR)
+        g_doc_state = DOC_STATE_IDLE;
+
+    /* Durante lo shutdown della finestra principale non toccare piu' g_hwnd:
+     * la preview viene distrutta prima di dispose_doc() (vedi lifecycle). */
+    if (was_open && !g_shutdown && g_hwnd && IsWindow(g_hwnd))
+    {
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        resume_pending_render();
+    }
+}
+
+/* Chiusura esplicita richiesta dallo shutdown della finestra principale,
+ * prima che g_doc venga liberato. */
+void close_document_preview(void)
+{
+    if (g_preview.hwnd)
+    {
+        DestroyWindow(g_preview.hwnd);
+        g_preview.hwnd = NULL;
+    }
+}
+
 static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
@@ -1068,6 +1177,14 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_KEYDOWN:
+        /* Ctrl+S = pulsante Applica. Vale anche col caret attivo: il tasto
+         * non e' un carattere di editing e non deve finire nel buffer. */
+        if (wp == 'S' && (GetKeyState(VK_CONTROL) & 0x8000))
+        {
+            preview_try_apply_shortcut();
+            return 0;
+        }
+
         /* Con il caret attivo i tasti di editing restano nella modale.
          * ESC annulla la modifica locale (non chiude la finestra). */
         if (g_preview.caret_active)
@@ -1125,13 +1242,7 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
-        preview_caret_close();
-        if (g_preview.renderer)
-        {
-            g_preview.renderer->vtbl->Destroy(g_preview.renderer);
-            g_preview.renderer = NULL;
-        }
-        g_preview.hwnd = NULL;
+        preview_teardown();
         return 0;
     }
 
@@ -1371,13 +1482,16 @@ cleanup:
     return para_doc;
 }
 
-/* Apre la finestra modale. Se para_index >= 0 ridisegna da zero SOLO quel
- * paragrafo in un documento isolato; altrimenti il documento completo. */
+/* Apre la finestra non modale di anteprima. Se para_index >= 0 ridisegna da
+ * zero SOLO quel paragrafo in un documento isolato; altrimenti il documento
+ * completo. Ritorna subito: la finestra resta aperta finche' l'utente non la
+ * chiude o finche' handle_edit_applied() non la distrugge dopo l'Applica.
+ * Il lock g_doc_state == DOC_STATE_EDITOR viene mantenuto per tutta la vita
+ * della finestra e rilasciato da preview_teardown(). */
 void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
 {
     RECT rc_main;
     int  w, h, x, y;
-    int  quit = 0;
 
     if (!g_doc || g_doc_state != DOC_STATE_IDLE || g_preview.hwnd)
         return;
@@ -1404,12 +1518,37 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     }
 
     GetClientRect(g_hwnd, &rc_main);
-    w = rc_main.right - rc_main.left;
     h = rc_main.bottom - rc_main.top;
-    if (w < 640) w = 640;
-    if (w > 1200) w = 1200;
     if (h < 480) h = 480;
     if (h > 700) h = 700;
+
+    /* Larghezza = solo lo spazio realmente necessario: larghezza della pagina
+     * bianca al zoom corrente piu' un margine simmetrico ai due lati. Il
+     * margine sinistro ospita il pulsante Applica (larghezza + gap), quello
+     * destro resta uguale per simmetria. Non ci si allarga fino alla finestra
+     * principale: la preview resta stretta. */
+    {
+        double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+        int page_px = (int)((double)(LAY->page_w > 0 ? LAY->page_w : 800) * zoom + 0.5);
+        int side = PREVIEW_BUTTON_W + PREVIEW_BUTTON_MARGIN + PREVIEW_SIDE_PADDING;
+
+        w = page_px + 2 * side;
+        if (w < 420) w = 420;
+
+        /* A zoom elevati la pagina puo' richiedere piu' del monitor: limita
+         * all'area di lavoro per non far uscire la finestra dallo schermo. */
+        {
+            HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi;
+            mi.cbSize = sizeof(mi);
+            if (mon && GetMonitorInfoW(mon, &mi))
+            {
+                int max_w = (mi.rcWork.right - mi.rcWork.left) - 40;
+                if (max_w > 0 && w > max_w)
+                    w = max_w;
+            }
+        }
+    }
 
     /* Centra orizzontalmente sull'area CLIENT di g_hwnd (in coordinate schermo),
      * non sul WindowRect: g_hwnd ha bordi e scrollbar asimmetrici a destra,
@@ -1515,12 +1654,13 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
 
     g_doc_state = DOC_STATE_EDITOR;
 
-    if (!CreateWindowExW(0, PREVIEW_CLASS_NAME,
-                         L"Documento - anteprima",
-                         WS_POPUP | WS_THICKFRAME |
-                             WS_VSCROLL | WS_CLIPCHILDREN,
-                         x, y, w, h, g_hwnd, NULL,
-                         GetModuleHandle(NULL), NULL))
+    g_preview.hwnd = CreateWindowExW(0, PREVIEW_CLASS_NAME,
+                                     L"Documento - anteprima",
+                                     WS_POPUP | WS_THICKFRAME |
+                                         WS_VSCROLL | WS_CLIPCHILDREN,
+                                     x, y, w, h, g_hwnd, NULL,
+                                     GetModuleHandle(NULL), NULL);
+    if (!g_preview.hwnd)
     {
         if (g_preview.renderer)
         {
@@ -1533,60 +1673,15 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
             g_preview.para_doc = NULL;
         }
         preview_free_text();
+        g_preview.hwnd = NULL;
         g_doc_state = DOC_STATE_IDLE;
         return;
     }
 
-    EnableWindow(g_hwnd, FALSE);
+    /* Modeless: nessun ciclo messaggi annidato e nessuna EnableWindow(FALSE).
+     * La finestra principale resta attiva; il lock DOC_STATE_EDITOR impedisce
+     * le operazioni concorrenti su g_doc. La pulizia avviene in WM_DESTROY. */
     ShowWindow(g_preview.hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(g_preview.hwnd);
     SetFocus(g_preview.hwnd);
-
-    for (;;)
-    {
-        MSG msg;
-        int r = GetMessageW(&msg, NULL, 0, 0);
-        if (r == 0)
-        {
-            quit = 1;
-            break;
-        }
-        if (r == -1)
-            break;
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-        if (!g_preview.hwnd)
-            break;
-    }
-
-    if (g_preview.hwnd)
-    {
-        DestroyWindow(g_preview.hwnd);
-        g_preview.hwnd = NULL;
-    }
-    if (g_preview.renderer)
-    {
-        g_preview.renderer->vtbl->Destroy(g_preview.renderer);
-        g_preview.renderer = NULL;
-    }
-    if (g_preview.para_doc)
-    {
-        ld_destroy(g_preview.para_doc);
-        g_preview.para_doc = NULL;
-    }
-    preview_free_text();
-
-    EnableWindow(g_hwnd, TRUE);
-    SetForegroundWindow(g_hwnd);
-
-    if (quit)
-    {
-        g_doc_state = DOC_STATE_IDLE;
-        PostQuitMessage(0);
-        return;
-    }
-
-    g_doc_state = DOC_STATE_IDLE;
-    InvalidateRect(g_hwnd, NULL, FALSE);
-    resume_pending_render();
 }

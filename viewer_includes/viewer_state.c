@@ -318,6 +318,13 @@ void caret_on_timer(void);
 void caret_on_zoom_or_scroll(void);
 void caret_reanchor_after_render(void);
 
+/* Anteprima (viewer_preview.c): chiusura esplicita, usata dallo shutdown
+ * della finestra principale per liberare la preview prima di g_doc. */
+void close_document_preview(void);
+/* Anteprima (viewer_preview.c): Ctrl+S = pulsante Applica, attivo solo a
+ * finestra di anteprima aperta. */
+int  preview_try_apply_shortcut(void);
+
 
 /* REGRESSION WARNING: layout_content_width() = page_w - LAYOUT_PADDING_X is the
  * LAYOUT width passed to ld_render, while paint uses the full page width
