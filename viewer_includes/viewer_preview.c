@@ -55,8 +55,9 @@ static int          g_preview_class_registered = 0;
 #define PREVIEW_BUTTON_H        22
 #define PREVIEW_BUTTON_MARGIN   8
 /* Padding simmetrico ai lati della pagina: a sinistra deve contenere il
- * pulsante Applica (larghezza + margine), a destra resta simmetrico. */
-#define PREVIEW_SIDE_PADDING    10
+ * pulsante Applica (larghezza + margine), a destra resta simmetrico. 
+  a 10 inizialemente può essere a 0*/
+#define PREVIEW_SIDE_PADDING    1
 
 static void preview_update_scrollbar(void);
 static void preview_extract_cache(void);
@@ -833,7 +834,10 @@ static void preview_update_page_left(void)
     double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
 
     /* Centra la pagina nel client della modale, mantenendo la stessa
-     * larghezza non scalata usata dal layout della finestra principale. */
+     * larghezza non scalata usata dal layout della finestra principale.
+     * Con top_gap = 0 (vedi WM_PAINT in preview_proc) document_draw_view_para
+     * salta l'ombra (no_shadow), quindi la pagina coincide col client: il
+     * margine simmetrico resta quello fissato da PREVIEW_SIDE_PADDING. */
     g_preview.page_left_doc =
         ((double)g_preview.cw - (double)g_preview.page_w * zoom) / (2.0 * zoom);
 }
@@ -1857,9 +1861,15 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
         if (ph > 0)
         {
             double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
-            /* Tronca (non arrotonda) cosi' la pagina disegnata copre sempre
-             * il client senza lasciare una riga grigia sul fondo. */
-            int client_h = (int)((double)ph * zoom);
+            /* Arrotonda al pixel piu' vicino (NON tronca): con la troncatura
+             * int(ph*zoom) < ph*zoom, quindi il FillRect di sfondo in WM_PAINT
+             * (che va a (int)(ch/zoom)+2 in coordinate logiche) non raggiunge
+             * l'ultimo pixel-screen del client e la riga bassa resta "uncleared"
+             * nel buffer D2D -> EndDraw riversa uno striscio grigio scuro sul
+             * bordo inferiore della modale (l'"ombra" residua). Con
+             * round-to-nearest la pagina copre esattamente il client e
+             * l'area non coperta e' nulla. */
+            int client_h = (int)((double)ph * zoom + 0.5);
 
             if (client_h < 1)
                 client_h = 1;

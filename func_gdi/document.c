@@ -77,6 +77,19 @@ void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int do
 
     layout_view_paint_rects(view, doc_h, &rc_page, &rc_shd, &rc_content, &rc_clip);
 
+    /* La preview/edit modale non deve mostrare l'ombra sul bordo inferiore:
+     * la finestra e' ancorata al paragrafo e l'ombra grigia (4px, PAGE_SHADOW_OFF)
+     * e' un residuo estetico della vista principale. La si salta solo quando
+     * la vista ha top_gap == 0: la modale imposta SEMPRE top_gap = 0 (vedi
+     * preview_proc/WM_PAINT in viewer_includes/viewer_preview.c), mentre la
+     * finestra principale usa layout_view_from_global() (top_gap = PAGE_TOP_GAP
+     * = 50) o la "preview" del documento completo con PAGE_PREVIEW_TOP_GAP = 1,
+     * entrambe != 0. Nota: NON si usa g_doc_state == DOC_STATE_EDITOR come
+     * discriminante, perche' lo stesso stato viene assunti anche dall'editor
+     * inline della finestra principale (begin_paragraph_edit_at_index in
+     * viewer_editor_ui.c), che deve continuare a mostrare l'ombra. */
+    int no_shadow = (view->top_gap == 0);
+
     /* D2D: il renderer scala il disegno di zoom, quindi l'area logica che
      * finisce a schermo e' piu' grande quando si zooma out (clip_scale > 1).
      * Con clip_scale == 1.0f (GDI) il rettangolo resta identico. */
@@ -120,13 +133,28 @@ void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int do
         /* Offset = top-left pagina (rc_content) traslato di shift_y.
          * La clip va ristretta alla FASCIA DEL PARAGRAFO (in coordinate
          * documento, dopo la traslazione) cosi' appare solo quel paragrafo:
-         * fascia = [bx, by+shift_y, bw, bh]. */
+         * fascia = [bx, by+shift_y, bw, bh].
+         * Con para_index == 0 (preview/edit ancorata) si usa bh = doc_h: la
+         * modale ridisegna il documento isolato intero, quindi la fascia e'
+         * l'altezza del paragrafo. La clip verticale viene ulteriormente
+         * ristretta a view->ch (client della modale) cosi' il "page box"
+         * bianco (visual_box di litehtml, body bg #ffffff) NON supera il
+         * bordo inferiore del client: con clip_h = bh > view->ch (il
+         * documento isolato e' piu' alto della finestra) lo striscio bianco
+         * sotto l'ultima riga verrebbe ritagliato e l'area rimarrebbe
+         * grigia (sfondo scrivania), non piu' "ombra". */
         int off_x = rc_content.left;
         int off_y = rc_content.top + shift_y;
         int clip_x = bx;
         int clip_y = by + shift_y;
         int clip_w = view->cw;   /* la finestra intera in orizzontale */
         int clip_h = bh;          /* solo l'altezza del paragrafo in verticale */
+        if (para_index == 0 && view->ch > 0) {
+            /* Preview/edit ancorata: non far superare il page box al client.
+             * clip_h in coordinate documento = view->ch (zoom 1.0 della
+             * modale), ma non meno di 1. */
+            if (clip_h > view->ch) clip_h = view->ch;
+        }
 
         prev_renderer = s_active_draw_renderer;
         s_active_draw_renderer = r;
@@ -138,11 +166,16 @@ void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int do
         return;
     }
 
-    r->vtbl->FillRect(r,
-                      rc_shd.left, rc_shd.top,
-                      rc_shd.right - rc_shd.left,
-                      rc_shd.bottom - rc_shd.top,
-                      DOC_SHADOW_COLOR);
+    /* Ombra: solo nella finestra principale (non nella preview/edit).
+     * Si riempie rc_shd (pagina + PAGE_SHADOW_OFF su tutti i lati) prima della
+     * pagina bianca, cosi' ne resta visibile solo la striscia inferiore/destra. */
+    if (!no_shadow) {
+        r->vtbl->FillRect(r,
+                          rc_shd.left, rc_shd.top,
+                          rc_shd.right - rc_shd.left,
+                          rc_shd.bottom - rc_shd.top,
+                          DOC_SHADOW_COLOR);
+    }
     r->vtbl->FillRect(r,
                       rc_page.left, rc_page.top,
                       rc_page.right - rc_page.left,
