@@ -62,6 +62,9 @@ static int          g_preview_class_registered = 0;
  * pulsante Applica (larghezza + margine), a destra resta simmetrico. 
   a 10 inizialemente può essere a 0*/
 #define PREVIEW_SIDE_PADDING    1
+/* Larghezza (px) della zona invisibile di resize sui bordi della modale
+ * senza bordo visibile: riconosciuta in WM_NCHITTEST (HTLEFT/HTTOP/...). */
+#define PREVIEW_RESIZE_BORDER   3
 
 static void preview_update_scrollbar(void);
 static void preview_extract_cache(void);
@@ -1089,16 +1092,19 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_NCCALCSIZE:
+        /* Nessun bordo visibile: l'area client coincide con l'intera
+         * finestra (inset 0, prima era 1px). WS_THICKFRAME resta negli
+         * stili di creazione solo per la gestione NC standard della
+         * sizing-drag e della scrollbar; il resize e' intercettato dalle
+         * zone invisibili di PREVIEW_RESIZE_BORDER px in WM_NCHITTEST.
+         * g_preview.nc_top (0) in show_document_preview deve restare
+         * coerente con questo inset. */
         if (wp) {
-            NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lp;
-            /* Client area = whole window minus 1px border for resize. */
-            InflateRect(&p->rgrc[0], -1, -1);
             return WVR_REDRAW;
         }
-        /* wParam == FALSE: lp points to proposed window rect (screen coords).
-         * Inflate by -1px to match wParam == TRUE and avoid DefWindowProc
-         * adding standard frame/scrollbar insets. */
-        InflateRect((RECT *)lp, -1, -1);
+        /* wParam == FALSE: lp e' il rect della finestra proposto;
+         * lasciarlo invariato = client a filo bordo, senza gli inset
+         * standard di DefWindowProc. */
         return 0;
 
     case WM_MOUSEACTIVATE:
@@ -1138,15 +1144,17 @@ static LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
 
-        /* 1px border resize zones */
-        if (pt.x <= 1 && pt.y <= 1) return HTTOPLEFT;
-        if (pt.x >= rc.right - 1 && pt.y <= 1) return HTTOPRIGHT;
-        if (pt.x <= 1 && pt.y >= rc.bottom - 1) return HTBOTTOMLEFT;
-        if (pt.x >= rc.right - 1 && pt.y >= rc.bottom - 1) return HTBOTTOMRIGHT;
-        if (pt.x <= 1) return HTLEFT;
-        if (pt.x >= rc.right - 1) return HTRIGHT;
-        if (pt.y <= 1) return HTTOP;
-        if (pt.y >= rc.bottom - 1) return HTBOTTOM;
+        /* Zone invisibili di resize sui bordi (niente bordo visibile).
+         * La priorita' resta alla drag-area HTCAPTION qui sopra per
+         * pt.y < 24 fuori dalla pagina, come prima. */
+        if (pt.x < PREVIEW_RESIZE_BORDER && pt.y < PREVIEW_RESIZE_BORDER) return HTTOPLEFT;
+        if (pt.x >= rc.right - PREVIEW_RESIZE_BORDER && pt.y < PREVIEW_RESIZE_BORDER) return HTTOPRIGHT;
+        if (pt.x < PREVIEW_RESIZE_BORDER && pt.y >= rc.bottom - PREVIEW_RESIZE_BORDER) return HTBOTTOMLEFT;
+        if (pt.x >= rc.right - PREVIEW_RESIZE_BORDER && pt.y >= rc.bottom - PREVIEW_RESIZE_BORDER) return HTBOTTOMRIGHT;
+        if (pt.x < PREVIEW_RESIZE_BORDER) return HTLEFT;
+        if (pt.x >= rc.right - PREVIEW_RESIZE_BORDER) return HTRIGHT;
+        if (pt.y < PREVIEW_RESIZE_BORDER) return HTTOP;
+        if (pt.y >= rc.bottom - PREVIEW_RESIZE_BORDER) return HTBOTTOM;
 
         return HTCLIENT;
     }
@@ -1892,9 +1900,11 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     x = rc_main.left + ((rc_main.right - rc_main.left) - w) / 2;
     if (x < 0) x = 0;
 
-    /* Finestra WS_POPUP senza caption: il client e' la finestra meno il
-     * bordo custom di 1px (vedi WM_NCCALCSIZE). */
-    int nc_top = 1;
+    /* Finestra WS_POPUP senza caption e senza bordo visibile: il client
+     * coincide con l'intera finestra (inset NC = 0, vedi WM_NCCALCSIZE),
+     * quindi nc_top = 0. WS_THICKFRAME resta solo per la gestione NC
+     * standard di sizing-drag/scrollbar. */
+    int nc_top = 0;
 
     /* La coordinata Y viene calcolata dopo la creazione di para_doc e della
      * sua cache layout, perché serve l'offset effettivo della prima riga di
@@ -1926,8 +1936,8 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
 
     /* Adatta l'altezza della finestra all'altezza del paragrafo, scalata dallo
      * zoom: lo spazio verticale coincide con il rettangolo del paragrafo,
-     * senza alcun margine inferiore residuo. +2 px sono i bordi custom (1 px
-     * sopra e 1 px sotto, vedi WM_NCCALCSIZE). */
+     * senza alcun margine inferiore residuo. +2*nc_top copre lo spessore
+     * dei bordi NC (ora 0: nessun bordo visibile, vedi WM_NCCALCSIZE). */
     if (g_preview.para_doc)
     {
         int ph = ld_height(g_preview.para_doc);
