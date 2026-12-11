@@ -34,6 +34,10 @@ Renderer *document_active_renderer(void)
     return s_active_draw_renderer;
 }
 
+static void document_draw_view_core(void *doc, Renderer *r, const DocView *view,
+                                    int doc_h, int render_busy, float clip_scale,
+                                    int para_index, const RECT *clip_override);
+
 static void document_draw_blank_page(Renderer *r, const DocView *view, int doc_h)
 {
     RECT rc_page, rc_shd;
@@ -56,11 +60,27 @@ static void document_draw_blank_page(Renderer *r, const DocView *view, int doc_h
 void document_draw_view(void *doc, Renderer *r, const DocView *view, int doc_h,
                         int render_busy, float clip_scale)
 {
-    document_draw_view_para(doc, r, view, doc_h, render_busy, clip_scale, 0);
+    document_draw_view_core(doc, r, view, doc_h, render_busy, clip_scale, 0, NULL);
 }
 
 void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int doc_h,
                         int render_busy, float clip_scale, int para_index)
+{
+    document_draw_view_core(doc, r, view, doc_h, render_busy, clip_scale,
+                            para_index, NULL);
+}
+
+void document_draw_view_clip(void *doc, Renderer *r, const DocView *view, int doc_h,
+                             int render_busy, float clip_scale,
+                             const RECT *clip_override)
+{
+    document_draw_view_core(doc, r, view, doc_h, render_busy, clip_scale, 0,
+                            clip_override);
+}
+
+static void document_draw_view_core(void *doc, Renderer *r, const DocView *view, int doc_h,
+                        int render_busy, float clip_scale, int para_index,
+                        const RECT *clip_override)
 {
     RECT rc_page, rc_shd, rc_content, rc_clip;
     Renderer *prev_renderer;
@@ -102,6 +122,23 @@ void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int do
             rc_clip.right = rc_content.right;
         if (rc_clip.bottom > rc_content.bottom)
             rc_clip.bottom = rc_content.bottom;
+    }
+
+    /* Dirty paint (Fase 2): restringe la clip della vista principale al
+     * rettangolo sporco. clip_override e' in coordinate DOCUMENTO, mentre
+     * rc_clip (passata a ld_draw) e' in coordinate schermo/layout: si
+     * trasla dell'origine del contenuto prima di intersecare. Per la
+     * modale "solo paragrafo" la clip e' gestita dal ramo dedicato. */
+    if (clip_override && para_index <= 0) {
+        RECT screen_clip, clipped;
+        screen_clip.left = clip_override->left + rc_content.left;
+        screen_clip.top = clip_override->top + rc_content.top;
+        screen_clip.right = clip_override->right + rc_content.left;
+        screen_clip.bottom = clip_override->bottom + rc_content.top;
+        if (!IntersectRect(&clipped, &rc_clip, &screen_clip) ||
+            IsRectEmpty(&clipped))
+            return;
+        rc_clip = clipped;
     }
 
     /* Caso "solo paragrafo": replica la formula della vista principale ma
@@ -202,4 +239,13 @@ void document_draw(void *doc, Renderer *r, int doc_h, int render_busy, float cli
     DocView view;
     layout_view_from_global(&view);
     document_draw_view(doc, r, &view, doc_h, render_busy, clip_scale);
+}
+
+void document_draw_clip(void *doc, Renderer *r, int doc_h, int render_busy,
+                        float clip_scale, const RECT *clip_override)
+{
+    DocView view;
+    layout_view_from_global(&view);
+    document_draw_view_clip(doc, r, &view, doc_h, render_busy, clip_scale,
+                            clip_override);
 }

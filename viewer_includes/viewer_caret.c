@@ -220,17 +220,22 @@ static void caret_map_runs(LayoutParagraph *p, const char *text)
 /* Posizione del caret                                                 */
 /* ------------------------------------------------------------------ */
 
-static void caret_set_from_run(const TextRun *r, int offset_in_para)
+static void caret_set_from_run(const LayoutParagraph *para, const TextRun *r,
+                               int offset_in_para)
 {
     int base = r->char_start >= 0 ? r->char_start : 0;
     int local = offset_in_para - base;
     if (local < 0) local = 0;
 
+    /* TextRun::y e' relativa al paragrafo: il caret usa coordinate
+     * assolute come il resto del viewer. */
+    int ry = layout_run_abs_y(para, r);
     g_caret_run = *r;
+    g_caret_run.y = ry;
     g_caret_rc.left = r->x + caret_prefix_width(r, local, r->text ? r->text : "");
-    g_caret_rc.top = r->y;
+    g_caret_rc.top = ry;
     g_caret_rc.right = g_caret_rc.left + 1;
-    g_caret_rc.bottom = r->y + (r->h > 0 ? r->h : 20);
+    g_caret_rc.bottom = ry + (r->h > 0 ? r->h : 20);
 }
 
 static void caret_update_pos_from_text(void)
@@ -321,7 +326,7 @@ int caret_begin_from_point(int doc_x, int doc_y)
     if (offset > (int)strlen(g_caret_text))
         offset = (int)strlen(g_caret_text);
     g_caret_offset = offset;
-    caret_set_from_run(run, offset);
+    caret_set_from_run(para, run, offset);
     g_caret_active = 1;
     g_caret_timer = 0;
     g_caret_reanchor = 0;
@@ -578,7 +583,7 @@ void caret_reanchor_after_render(void)
     }
     g_caret_offset = g_caret_offset < r->char_start ? r->char_start : g_caret_offset;
     if (g_caret_offset > r->char_end) g_caret_offset = r->char_end;
-    caret_set_from_run(r, g_caret_offset);
+    caret_set_from_run(para, r, g_caret_offset);
     free(g_caret_original);
     g_caret_original = _strdup(g_caret_text);
     g_caret_gen = g_layout_cache->generation;

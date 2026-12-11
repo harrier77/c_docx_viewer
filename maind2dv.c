@@ -237,6 +237,7 @@ static void handle_edit_applied(EditResult *r)
             preview_apply_finished(r->ok, r->error);
             DLOG("[EDIT_HANDLER][PREVIEW] apply ok para=%d, relayout + chiusura modale\n",
                     r->para_index);
+            relayout_capture_old_geometry(r->para_index);
             ld_clear_page_cache(g_doc);
             if (g_layout_cache)
             {
@@ -299,6 +300,7 @@ static void handle_edit_applied(EditResult *r)
          * ricalcola page_count e g_last_rendered_page dai valori reali dopo il
          * render. g_layout_complete resta 1, cosi' hit-test e scroll non
          * ripartono dall'inizio durante il rilayout. */
+        relayout_capture_old_geometry(r->para_index);
         if (g_layout_cache)
         {
             layout_cache_invalidate(g_layout_cache);

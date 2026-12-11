@@ -84,6 +84,10 @@ static HDC     g_last_frame_dc = NULL;
 static HBITMAP g_last_frame_bmp = NULL;
 static int     g_last_frame_w = 0;
 static int     g_last_frame_h = 0;
+/* 1 = durante un apply/render e' stato disegnato un frame incompleto
+ * (pagina bianca senza last frame riusabile). Il prossimo render done
+ * deve invalidare tutto, non solo il paragrafo modificato. */
+static int     g_paint_blanked = 0;
 
 /* Allinea il layout al fattore di scala effettivo di scroll/scroll_x.
  * Il layout resta a zoom 1.0, scroll/scroll_x sono pixel di layout e il
@@ -243,6 +247,7 @@ static int      g_load_content_w;   /* larghezza usata da quella load */
 static int      g_doc_content_w;    /* larghezza del layout corrente */
 static int      g_render_busy;      /* un render e' in corso/in coda */
 static int      g_render_pending_width;   /* larghezza richiesta per resize, -1 = nessuna */
+static int      g_render_pending_para = -1; /* paragraph relayout in attesa, -1 = nessuno */
 static int      g_render_pending_first_page; /* first page per range pending, -1 = none */
 static int      g_render_pending_last_page;  /* last page per range pending, -1 = none */
 static void    *g_render_doc;

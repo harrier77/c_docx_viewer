@@ -31,13 +31,35 @@ typedef enum LayoutAlignment {
     LAYOUT_ALIGN_JUSTIFY = 3,
 } LayoutAlignment;
 
+/* Dipendenze di impaginazione di un blocco.
+ * Un blocco che propaga una dipendenza costringe a ricalcolare, non solo a
+ * traslare, i blocchi successivi finche' la dipendenza non si esaurisce. */
+typedef enum BlockDep {
+    DEP_NONE       = 0,
+    DEP_CONTENT    = 1u << 0,  /* testo/stile del blocco modificato */
+    DEP_WIDTH      = 1u << 1,  /* larghezza disponibile cambiata */
+    DEP_TABLE      = 1u << 2,  /* dentro/fuori tabella */
+    DEP_FLOAT      = 1u << 3,  /* float/immagini nel flusso */
+    DEP_PAGE_BREAK = 1u << 4,  /* break-before/after, keep-with-next */
+    DEP_LIST       = 1u << 5,  /* numerazione/marcatori */
+} BlockDep;
+
+/* Stato di un blocco nella cache incrementale. */
+#define BLK_DIRTY      (1u << 0)  /* geometria da ricalcolare */
+#define BLK_SHIFT_ONLY (1u << 1)  /* basta traslare, non ricalcolare */
+#define BLK_NEED_FULL  (1u << 2)  /* ricalcolo locale non sicuro */
+
 /* Forward declaration */
 struct LayoutParagraph;
 
 /* Singolo run di testo (porzione omogenea: stesso font, colore, stile) */
 typedef struct TextRun {
     char                *text;           /* UTF-8, owned dalla cache */
-    int                  x, y;           /* Posizione in coordinate documento (px layout) */
+    int                  x;              /* Posizione X in coordinate documento (px layout) */
+    /* Y RELATIVA a LayoutParagraph::layout_base_y. Usare layout_run_abs_y()
+     * per la coordinata assoluta: cosi' lo shift di un blocco non deve
+     * toccare ogni run (vedi incremental_plan.md). */
+    int                  y;
     int                  w, h;           /* Dimensioni */
     void                *font_handle;    /* Handle font (opaco per il viewer, da litedocx) */
     COLORREF             color;          /* Colore testo */
@@ -78,6 +100,16 @@ typedef struct LayoutParagraph {
     struct LayoutParagraph  *first_child;     /* Primo figlio */
     struct LayoutParagraph  *next_sibling;    /* Fratello successivo */
     struct LayoutParagraph  *prev_sibling;    /* Fratello precedente (per rimozione facile) */
+    /* ---- metadati per il layout incrementale (Fase 1) ---- */
+    int                      order;          /* indice in ordine documento */
+    int                      measured_width; /* larghezza usata per misurare w/h */
+    int                      layout_base_y;  /* base delle y relative dei TextRun */
+    unsigned                 content_rev;    /* revisione contenuto */
+    unsigned                 layout_rev;     /* revisione layout */
+    unsigned                 deps;           /* BlockDep propagate da questo blocco */
+    unsigned                 flags;          /* BLK_* */
+    int                      page_first;     /* prima pagina occupata, -1 = ignota */
+    int                      page_last;      /* ultima pagina occupata, -1 = ignota */
 } LayoutParagraph;
 
 /* Informazioni pagina per paginazione */
@@ -109,6 +141,13 @@ typedef struct LayoutCache {
     int                      generation;          /* Incrementa a ogni invalidate/populate */
     /* Font cache reference (per evitare ricreazione font) */
     void                    *font_cache_ref;      /* Riferimento opaco a font cache interna */
+    /* ---- indice dei blocchi per il layout incrementale (Fase 1) ---- */
+    LayoutParagraph        **blocks;              /* blocchi in ordine documento */
+    int                      block_count;
+    int                      block_capacity;
+    int                      dirty_first, dirty_last; /* range sporco, -1 = nessuno */
+    unsigned                 doc_rev;             /* revisione documento */
+    int                      page_height;         /* altezza pagina per repage, 0 = ignota */
 } LayoutCache;
 
 /* Callback per enumerazione paragrafi */
@@ -183,5 +222,50 @@ void layout_cache_update_bounds(LayoutCache *cache);
 
 /* Debug: stampa statistiche cache su stderr. */
 void layout_cache_dump_stats(const LayoutCache *cache);
+
+/* ------------------------------------------------------------------------- */
+/* API incrementale (Fase 1)                                                 */
+/* ------------------------------------------------------------------------- */
+
+/* Y assoluta di un run: LayoutParagraph::layout_base_y + TextRun::y. */
+int layout_run_abs_y(const LayoutParagraph *para, const TextRun *run);
+
+/* Blocco in ordine documento (0-based). NULL se indice non valido. */
+LayoutParagraph *layout_cache_block_at(LayoutCache *cache, int index);
+
+/* Blocco con id litedocx (data-ld-paragraph-index). NULL se assente.
+ * Usato dal viewer per ritrovare il paragrafo modificato dopo un render,
+ * quando la cache e' stata ricostruita dal worker. O(blocchi). */
+LayoutParagraph *layout_cache_find_block(LayoutCache *cache, int id);
+
+/* Sostituisce il blocco 'index' con 'fresh' (detached, runs inclusi) e
+ * restituisce in *out_delta la variazione di altezza (new_h - old_h).
+ * Il blocco fresh mantiene la y di flusso del blocco sostituito.
+ * Incrementa cache->generation. Restituisce 1 se OK. */
+int layout_cache_splice_block(LayoutCache *cache, int index,
+                              LayoutParagraph *fresh, int *out_delta);
+
+/* Trasla di 'delta' tutti i blocchi dopo 'index' (y, content_y,
+ * layout_base_y) e aggiorna total_height. O(blocchi), non O(run). */
+void layout_cache_shift_after(LayoutCache *cache, int index, int delta);
+
+/* Imposta l'altezza pagina usata dal repage incrementale. */
+void layout_cache_set_page_height(LayoutCache *cache, int page_height);
+
+/* Trasla gli offset delle pagine dopo first_page di 'delta'. */
+void layout_cache_shift_pages_from(LayoutCache *cache, int first_page, int delta);
+
+/* Ricostruisce la mappa pagine da first_page in poi usando page_height.
+ * Restituisce il nuovo page_count (0 se non e' possibile). */
+int layout_cache_repage_from(LayoutCache *cache, int first_page);
+
+/* Range di blocchi che intersecano [y0, y1) in coordinate documento.
+ * Restituisce -1/-1 se nessun blocco. O(log n) sull'indice ordinato. */
+void layout_cache_visible_range(LayoutCache *cache, int y0, int y1,
+                                int *first, int *last);
+
+/* Paginazione esplicita (usata dal viewer quando conosce le pagine reali). */
+void layout_cache_set_pages(LayoutCache *cache, int page_count,
+                            const int *page_heights, const int *page_y_offsets);
 
 #endif /* LAYOUT_CACHE_H */

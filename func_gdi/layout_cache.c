@@ -92,6 +92,8 @@ LayoutCache* layout_cache_create(void)
     cache->root->id = 0; /* Document root */
     cache->valid = 0;
     cache->generation = 0;
+    cache->dirty_first = -1;
+    cache->dirty_last = -1;
     return cache;
 }
 
@@ -100,6 +102,7 @@ void layout_cache_destroy(LayoutCache *cache)
     if (!cache) return;
     para_free_recursive(cache->root);
     free(cache->pages);
+    free(cache->blocks);
     free(cache);
 }
 
@@ -116,12 +119,22 @@ void layout_cache_invalidate(LayoutCache *cache)
     }
     free(cache->pages);
     cache->pages = NULL;
+    /* L'indice dei blocchi punta ai paragrafi appena liberati: azzerarlo
+     * senza liberare gli elementi (gia' distrutti da para_free_recursive). */
+    free(cache->blocks);
+    cache->blocks = NULL;
+    cache->block_count = 0;
+    cache->block_capacity = 0;
+    cache->dirty_first = -1;
+    cache->dirty_last = -1;
+    cache->page_height = 0;
     cache->paragraph_count = 0;
     cache->total_width = 0;
     cache->total_height = 0;
     cache->page_count = 0;
     cache->valid = 0;
     cache->generation++;
+    cache->doc_rev++;
 }
 
 void layout_cache_set_layout_params(LayoutCache *cache,
@@ -156,6 +169,18 @@ LayoutParagraph* layout_cache_add_paragraph(LayoutCache *cache,
 {
     if (!cache) return NULL;
 
+    /* Cresce l'indice PRIMA di linkare: se realloc fallisce non resta un
+     * paragrafo nell'albero senza entry in blocks[]. */
+    if (cache->block_count == cache->block_capacity) {
+        int new_cap = cache->block_capacity ? cache->block_capacity * 2 : 64;
+        LayoutParagraph **grown = (LayoutParagraph **)realloc(
+            cache->blocks, (size_t)new_cap * sizeof(LayoutParagraph *));
+        if (!grown)
+            return NULL;
+        cache->blocks = grown;
+        cache->block_capacity = new_cap;
+    }
+
     LayoutParagraph *p = para_alloc();
     if (!p) return NULL;
 
@@ -168,6 +193,11 @@ LayoutParagraph* layout_cache_add_paragraph(LayoutCache *cache,
     p->content_y = y;
     p->content_w = w;
     p->content_h = h;
+    p->layout_base_y = y;
+    p->measured_width = w;
+    p->page_first = -1;
+    p->page_last = -1;
+    p->order = cache->block_count;
     p->alignment = alignment;
     p->line_spacing = line_spacing;
     p->space_before = space_before;
@@ -189,6 +219,7 @@ LayoutParagraph* layout_cache_add_paragraph(LayoutCache *cache,
         p->prev_sibling = sib;
     }
 
+    cache->blocks[cache->block_count++] = p;
     cache->paragraph_count++;
     return p;
 }
@@ -201,7 +232,10 @@ int layout_cache_add_run(LayoutParagraph *para,
 {
     if (!para) return 0;
 
-    TextRun *r = run_alloc(text, x, y, w, h, font_handle, color, underline, strike);
+    /* y arriva assoluta dalle callback litedocx: in cache diventa relativa
+     * alla base del paragrafo (vedi layout_run_abs_y). */
+    TextRun *r = run_alloc(text, x, y - para->layout_base_y, w, h,
+                           font_handle, color, underline, strike);
     if (!r) return 0;
 
     if (!para->runs) {
@@ -338,8 +372,9 @@ const TextRun* layout_cache_find_run_at(LayoutCache *cache, int x, int y, const 
 
     const TextRun *r = para->runs;
     while (r) {
+        int ry = layout_run_abs_y(para, r);
         if (x >= r->x && x < r->x + r->w &&
-            y >= r->y && y < r->y + r->h) {
+            y >= ry && y < ry + r->h) {
             return r;
         }
         r = r->next;
@@ -352,8 +387,9 @@ const TextRun* layout_cache_find_run_at(LayoutCache *cache, int x, int y, const 
     const TextRun *best = NULL;
     int best_dx = 0;
     for (r = para->runs; r; r = r->next) {
+        int ry = layout_run_abs_y(para, r);
         if (r->w <= 0 || r->h <= 0) continue;
-        if (y < r->y || y >= r->y + r->h) continue;
+        if (y < ry || y >= ry + r->h) continue;
         int dx = (x < r->x) ? (r->x - x) : (x - (r->x + r->w));
         if (dx < 0) dx = 0;
         if (!best || dx < best_dx ||
@@ -370,8 +406,9 @@ const TextRun* layout_cache_find_run_at(LayoutCache *cache, int x, int y, const 
     int best_dy = 0;
     best_dx = 0;
     for (r = para->runs; r; r = r->next) {
+        int ry = layout_run_abs_y(para, r);
         if (r->w <= 0 || r->h <= 0) continue;
-        int dy = (y < r->y) ? (r->y - y) : (y - (r->y + r->h));
+        int dy = (y < ry) ? (ry - y) : (y - (ry + r->h));
         int dx = (x < r->x) ? (r->x - x) : (x - (r->x + r->w));
         if (dy < 0) dy = 0;
         if (dx < 0) dx = 0;
@@ -651,6 +688,181 @@ int layout_cache_populate(LayoutCache *cache, void *doc_handle)
 }
 
 /* ------------------------------------------------------------------------- */
+/* API incrementale (Fase 1)                                                 */
+/* ------------------------------------------------------------------------- */
+
+int layout_run_abs_y(const LayoutParagraph *para, const TextRun *run)
+{
+    if (!para || !run) return 0;
+    return para->layout_base_y + run->y;
+}
+
+LayoutParagraph *layout_cache_block_at(LayoutCache *cache, int index)
+{
+    if (!cache || index < 0 || index >= cache->block_count) return NULL;
+    return cache->blocks[index];
+}
+
+LayoutParagraph *layout_cache_find_block(LayoutCache *cache, int id)
+{
+    if (!cache || id < 0 || !cache->blocks) return NULL;
+    for (int i = 0; i < cache->block_count; i++) {
+        LayoutParagraph *p = cache->blocks[i];
+        if (p && p->id == id) return p;
+    }
+    return NULL;
+}
+
+int layout_cache_splice_block(LayoutCache *cache, int index,
+                              LayoutParagraph *fresh, int *out_delta)
+{
+    if (!cache || !fresh || index < 0 || index >= cache->block_count)
+        return 0;
+
+    LayoutParagraph *old = cache->blocks[index];
+    if (!old) return 0;
+
+    /* I blocchi di flusso non hanno figli. Se ne hanno (tabella), il
+     * chiamante deve ricadere sul layout completo: gli eventuali figli
+     * sarebbero indicizzati separatamente e non sappiamo ricucirli qui. */
+    if (old->first_child || fresh->first_child)
+        return 0;
+
+    int old_h = old->h;
+    int dy = old->y - fresh->y;
+
+    fresh->order = old->order;
+    fresh->parent = old->parent;
+    fresh->prev_sibling = old->prev_sibling;
+    fresh->next_sibling = old->next_sibling;
+    if (old->prev_sibling)
+        old->prev_sibling->next_sibling = fresh;
+    else if (old->parent)
+        old->parent->first_child = fresh;
+    if (old->next_sibling)
+        old->next_sibling->prev_sibling = fresh;
+
+    /* Mantiene la posizione di flusso del blocco sostituito. Le y dei run
+     * sono relative a layout_base_y: traslando la base si traslano tutti. */
+    fresh->y = old->y;
+    fresh->content_y += dy;
+    fresh->layout_base_y += dy;
+
+    cache->blocks[index] = fresh;
+    runs_free_list(old->runs);
+    free(old);
+
+    if (out_delta) *out_delta = fresh->h - old_h;
+    cache->generation++;
+    cache->doc_rev++;
+    return 1;
+}
+
+void layout_cache_shift_after(LayoutCache *cache, int index, int delta)
+{
+    /* Nessun blocco dopo index: non toccare total_height. */
+    if (!cache || delta == 0 || index < -1 ||
+        index >= cache->block_count - 1)
+        return;
+
+    for (int i = index + 1; i < cache->block_count; i++) {
+        LayoutParagraph *p = cache->blocks[i];
+        if (!p) continue;
+        p->y += delta;
+        p->content_y += delta;
+        p->layout_base_y += delta;
+    }
+
+    cache->total_height += delta;
+    if (cache->total_height < 0) cache->total_height = 0;
+    cache->generation++;
+    cache->doc_rev++;
+}
+
+void layout_cache_set_page_height(LayoutCache *cache, int page_height)
+{
+    if (!cache) return;
+    cache->page_height = page_height > 0 ? page_height : 0;
+}
+
+void layout_cache_shift_pages_from(LayoutCache *cache, int first_page, int delta)
+{
+    if (!cache || !cache->pages || cache->page_count <= 0 || delta == 0)
+        return;
+    if (first_page < 0) first_page = 0;
+
+    /* La pagina che contiene first_page non si sposta: si spostano solo le
+     * pagine successive. Se delta attraversa un bordo usare repage_from. */
+    for (int i = first_page + 1; i < cache->page_count; i++)
+        cache->pages[i].y_offset += delta;
+    cache->generation++;
+}
+
+int layout_cache_repage_from(LayoutCache *cache, int first_page)
+{
+    if (!cache || cache->page_height <= 0 || first_page < 0)
+        return 0;
+
+    int needed = cache->total_height > 0
+        ? (cache->total_height + cache->page_height - 1) / cache->page_height
+        : 1;
+    if (needed < 1) needed = 1;
+
+    if (needed > cache->page_count) {
+        LayoutPageInfo *grown = (LayoutPageInfo *)realloc(
+            cache->pages, (size_t)needed * sizeof(LayoutPageInfo));
+        if (!grown) return 0;
+        cache->pages = grown;
+        for (int i = cache->page_count; i < needed; i++)
+            memset(&cache->pages[i], 0, sizeof(LayoutPageInfo));
+    }
+
+    cache->page_count = needed;
+    for (int i = first_page; i < needed; i++) {
+        cache->pages[i].page_index = i;
+        cache->pages[i].height = cache->page_height;
+        cache->pages[i].y_offset = i * cache->page_height;
+    }
+    cache->generation++;
+    return needed;
+}
+
+void layout_cache_visible_range(LayoutCache *cache, int y0, int y1,
+                                int *first, int *last)
+{
+    if (first) *first = -1;
+    if (last) *last = -1;
+    if (!cache || cache->block_count <= 0 || y1 <= y0)
+        return;
+
+    /* Primo blocco con bottom > y0. I blocchi sono ordinati per y e non si
+     * sovrappongono nel flusso, quindi i bottom sono monotoni. */
+    int lo = 0, hi = cache->block_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        LayoutParagraph *p = cache->blocks[mid];
+        if (p && p->y + p->h <= y0) lo = mid + 1;
+        else hi = mid;
+    }
+    int f = lo;
+
+    /* Primo blocco con top >= y1; il precedente e' l'ultimo visibile. */
+    lo = 0; hi = cache->block_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        LayoutParagraph *p = cache->blocks[mid];
+        if (p && p->y < y1) lo = mid + 1;
+        else hi = mid;
+    }
+    int l = lo - 1;
+
+    if (f >= cache->block_count || l < f)
+        return;
+    if (first) *first = f;
+    if (last) *last = l;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Debug                                                                     */
 /* ------------------------------------------------------------------------- */
 
@@ -663,7 +875,8 @@ static void dump_para_cb(const LayoutParagraph *p, void *ctx)
     while (r) {
         DLOG("    Run '%.*s' (%d,%d) %dx%d font=%p col=0x%06lX\n",
                 r->text ? (int)strnlen(r->text, 40) : 0, r->text ? r->text : "",
-                r->x, r->y, r->w, r->h, r->font_handle, (unsigned long)r->color);
+                r->x, layout_run_abs_y(p, r), r->w, r->h,
+                r->font_handle, (unsigned long)r->color);
         r = r->next;
     }
 }

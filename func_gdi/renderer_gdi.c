@@ -279,7 +279,9 @@ static const RendererVtbl g_gdi_vtbl = {
     gdi_get_native_target,
     gdi_set_transform,
     gdi_reset_transform,
-    gdi_destroy
+    gdi_destroy,
+    NULL, /* BeginDrawEx: dirty paint non supportato in GDI */
+    NULL  /* PresentEx */
 };
 
 Renderer *renderer_gdi_create(void)

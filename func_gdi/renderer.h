@@ -64,6 +64,13 @@ typedef struct RendererVtbl
     void (*ResetTransform)(Renderer *r);
 
     void (*Destroy)(Renderer *r);
+
+    /* Dirty-rect drawing (opzionali; NULL = usare BeginDraw/Present).
+     * Con dirty != NULL il renderer non deve cancellare l'intero back buffer
+     * e Present copia solo il rettangolo indicato. Le coordinate sono in
+     * pixel finestra (prima della trasformazione di zoom). */
+    int  (*BeginDrawEx)(Renderer *r, HWND hwnd, int w, int h, const RECT *dirty);
+    void (*PresentEx)(Renderer *r, HDC target, int w, int h, const RECT *dirty);
 } RendererVtbl;
 
 struct Renderer

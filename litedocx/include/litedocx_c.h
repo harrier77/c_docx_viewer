@@ -224,7 +224,7 @@ typedef enum ld_layout_alignment
 typedef struct ld_layout_cache_ops
 {
     /* Called when a new paragraph/block starts.
-     * id: unique identifier for this paragraph (element pointer)
+     * id: paragraph index (data-ld-paragraph-index)
      * x,y,w,h: bounding box in document coordinates
      * alignment: text alignment
      * line_spacing: inter-line spacing in px

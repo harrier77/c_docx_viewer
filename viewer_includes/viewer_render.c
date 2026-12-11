@@ -5,6 +5,143 @@
  * condivide tipi, macro e stato globale definiti nel file principale.
  */
 
+/* Fase 2b: snapshot geometrico del blocco modificato, preso PRIMA di
+ * invalidare la cache. La cache viene liberata/ricostruita dal worker, ma
+ * y/h sono interi: bastano a calcolare il dirty rect dopo il render.
+ * -1 = nessuno snapshot valido (ricadere sull'invalidazione completa). */
+static int  g_relayout_dirty_para = -1;
+static int  g_relayout_old_y;
+static int  g_relayout_old_h;
+static int  g_relayout_old_next_y;
+static int  g_relayout_old_doc_h;
+static int  g_relayout_old_scroll;
+static void *g_relayout_old_doc;
+static unsigned g_relayout_old_gen;
+
+static void relayout_forget_old_geometry(void)
+{
+    g_relayout_dirty_para = -1;
+    g_relayout_old_doc = NULL;
+}
+
+/* Chiamata da handle_edit_applied() prima di layout_cache_invalidate(). */
+static void relayout_capture_old_geometry(int para_index)
+{
+    LayoutParagraph *p;
+
+    relayout_forget_old_geometry();
+    if (!g_layout_cache || !g_layout_cache->valid || para_index < 0)
+        return;
+    p = layout_cache_find_block(g_layout_cache, para_index);
+    if (!p)
+        return;
+
+    g_relayout_dirty_para = para_index;
+    g_relayout_old_y = p->y;
+    g_relayout_old_h = p->h;
+    /* Confine di flusso dopo il blocco: il prossimo blocco, o la fine
+     * documento. Serve a capire se qualcosa DOPO si e' spostato anche
+     * quando p->h non cambia (margini collassati, page-break). */
+    {
+        LayoutParagraph *next = layout_cache_block_at(g_layout_cache, p->order + 1);
+        g_relayout_old_next_y = next ? next->y : g_doc_h;
+    }
+    g_relayout_old_doc_h = g_doc_h;
+    g_relayout_old_scroll = LAY->scroll;
+    g_relayout_old_doc = g_doc;
+    g_relayout_old_gen = g_load_gen;
+    DLOG("[REL_DIRTY] snapshot para=%d y=%d h=%d next_y=%d doc_h=%d scroll=%d\n",
+            para_index, p->y, p->h, g_relayout_old_next_y, g_doc_h, LAY->scroll);
+}
+
+/* Invalidazione mirata dopo il render di un paragrafo modificato.
+ * Fallback obbligatorio a tutta la finestra quando lo snapshot non e' piu'
+ * coerente (documento ricaricato, scroll corretto, cache non valida). */
+static void invalidate_after_relayout(int used_w)
+{
+    LayoutParagraph *p;
+    RECT content, rc, rc_doc, rc_client;
+    int delta, flow_delta, new_next_y, top, bottom, old_bottom, new_bottom;
+    double z;
+
+    if (g_relayout_dirty_para < 0 || !g_layout_cache ||
+        !g_layout_cache->valid || g_relayout_old_doc != g_doc ||
+        g_relayout_old_gen != g_load_gen ||
+        LAY->scroll != g_relayout_old_scroll ||
+        used_w != g_layout_cache->layout_width ||
+        g_paint_blanked)
+        goto full;
+
+    p = layout_cache_find_block(g_layout_cache, g_relayout_dirty_para);
+    if (!p)
+        goto full;
+
+    /* delta != 0 oppure qualcosa dopo si e' spostato (flow_delta) oppure
+     * e' cambiata l'altezza documento: l'area sporca arriva a fine
+     * documento (il client la limita poi al viewport). Altrimenti basta
+     * l'unione del box vecchio e nuovo. */
+    delta = p->h - g_relayout_old_h;
+    {
+        LayoutParagraph *next = layout_cache_block_at(g_layout_cache, p->order + 1);
+        new_next_y = next ? next->y : g_doc_h;
+    }
+    flow_delta = new_next_y - g_relayout_old_next_y;
+    top = g_relayout_old_y < p->y ? g_relayout_old_y : p->y;
+    if (delta != 0 || flow_delta != 0 || g_doc_h != g_relayout_old_doc_h)
+    {
+        bottom = g_doc_h;
+    }
+    else
+    {
+        old_bottom = g_relayout_old_y + g_relayout_old_h;
+        new_bottom = p->y + p->h;
+        bottom = old_bottom > new_bottom ? old_bottom : new_bottom;
+    }
+    if (bottom <= top)
+        bottom = top + 1;
+
+    layout_content_rect(g_doc_h, &content);
+    z = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+    /* Orizzontale conservativo: l'intera larghezza client. La modifica puo'
+     * cambiare il wrapping e la posizione orizzontale dei run; il dirty
+     * verticale e' comunque limitato al blocco (o a tutto cio' che segue). */
+    rc.left = 0;
+    rc.right = LAY->cw;
+    rc.top = (LONG)((content.top + top) * z);
+    rc.bottom = (LONG)((content.top + bottom) * z) + 1;
+
+    rc_client.left = 0;
+    rc_client.top = TOOLBAR_HEIGHT;
+    rc_client.right = LAY->cw;
+    rc_client.bottom = LAY->ch;
+    rc_doc = rc;
+    if (IntersectRect(&rc, &rc_doc, &rc_client) && !IsRectEmpty(&rc))
+    {
+        DLOG("[REL_DIRTY] para=%d old=(%d,%d) new=(%d,%d) delta=%d flow=%d invalidate=(%ld,%ld,%ld,%ld)\n",
+                g_relayout_dirty_para, g_relayout_old_y, g_relayout_old_h,
+                p->y, p->h, delta, flow_delta, rc.left, rc.top, rc.right, rc.bottom);
+        InvalidateRect(g_hwnd, &rc, FALSE);
+    }
+    else
+    {
+        DLOG("[REL_DIRTY] para=%d fuori viewport, nessuna invalidazione\n",
+                g_relayout_dirty_para);
+    }
+    relayout_forget_old_geometry();
+    return;
+
+full:
+    DLOG("[REL_DIRTY] fallback invalidazione completa (para=%d cache=%p valid=%d gen=%u/%u scroll=%d/%d w=%d/%d blanked=%d)\n",
+            g_relayout_dirty_para, (void *)g_layout_cache,
+            g_layout_cache ? g_layout_cache->valid : 0,
+            g_relayout_old_gen, g_load_gen, g_relayout_old_scroll, LAY->scroll,
+            used_w, g_layout_cache ? g_layout_cache->layout_width : -1,
+            g_paint_blanked);
+    relayout_forget_old_geometry();
+    g_paint_blanked = 0;
+    InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
 /* Richiesta di render generica.  job_kind distingue il render completo
  * (JOB_RENDER) da quello successivo a un edit (JOB_RELAYOUT_PARAGRAPH):
  * in FASE 1 entrambi eseguono ld_render(), ma il secondo porta para_index
@@ -56,8 +193,23 @@ static void request_render_ex(int w, JobKind job_kind, int para_index)
 
     if (g_render_busy)
     {
-        LOG_RENDER("render busy, queuing pending width");
-        g_render_pending_width = w;
+        if (job_kind == JOB_RELAYOUT_PARAGRAPH)
+        {
+            /* Coalescing: l'ultimo paragrafo modificato vince. Lo
+             * snapshot geometrico non e' piu' affidabile (la cache verra'
+             * ricostruita dal job in corso): si invalidera' tutto. */
+            LOG_RENDER("render busy, queuing pending paragraph");
+            g_render_pending_para = para_index;
+            relayout_forget_old_geometry();
+        }
+        else
+        {
+            LOG_RENDER("render busy, queuing pending width");
+            g_render_pending_width = w;
+            /* Un render completo copre anche l'edit gia' applicato. */
+            g_render_pending_para = -1;
+            relayout_forget_old_geometry();
+        }
         return;
     }
 
@@ -269,14 +421,17 @@ static void on_render_done(void *doc, int used_w)
     DLOG("[RENDER_DONE] used_w=%d g_render_busy=%d zoom=%.2f\n", used_w, g_render_busy, g_zoom);
 
     LOG_RENDER("on_render_done called");
-    log_msg("[RENDER] on_render_done: used_w=%d g_render_busy=%d g_render_pending_width=%d g_render_pending_first=%d g_render_pending_last=%d\n",
-            used_w, g_render_busy, g_render_pending_width, g_render_pending_first_page, g_render_pending_last_page);
+    log_msg("[RENDER] on_render_done: used_w=%d g_render_busy=%d g_render_pending_width=%d g_render_pending_para=%d g_render_pending_first=%d g_render_pending_last=%d\n",
+            used_w, g_render_busy, g_render_pending_width, g_render_pending_para, g_render_pending_first_page, g_render_pending_last_page);
 
     g_render_busy = 0;
     g_render_doc = NULL;
 
     if (doc != g_doc)
+    {
+        relayout_forget_old_geometry();
         return;
+    }
 
     g_doc_content_w = used_w;
     g_doc_h = document_height(doc);
@@ -320,11 +475,13 @@ static void on_render_done(void *doc, int used_w)
         DLOG("[RENDER_DONE] ERROR: g_layout_cache is NULL!\n");
     }
 
-    /* Pending width (resize) ha priorità su pending range */
+    /* Pending width (resize) ha priorita' su pending range/paragraph */
     if (!g_load_active && g_render_pending_width >= 0 && g_render_pending_width != used_w)
     {
         int w = g_render_pending_width;
         g_render_pending_width = -1;
+        g_render_pending_para = -1;
+        relayout_forget_old_geometry();
         request_render(w);
         /* Non processare pending range se c'era pending width */
         g_render_pending_first_page = -1;
@@ -341,16 +498,29 @@ static void on_render_done(void *doc, int used_w)
         int last = g_render_pending_last_page;
         g_render_pending_first_page = -1;
         g_render_pending_last_page = -1;
+        relayout_forget_old_geometry();
         request_render_range(first, last);
         return;
     }
 
+    /* Pending paragraph relayout (edit arrivato mentre un render era in
+     * corso): coalescato all'ultimo paragrafo. Lo snapshot non e' piu'
+     * valido, quindi il prossimo done invalidera' tutta la finestra. */
+    if (!g_load_active && g_render_pending_para >= 0)
+    {
+        int para = g_render_pending_para;
+        g_render_pending_para = -1;
+        request_paragraph_relayout(para);
+        return;
+    }
+
     g_render_pending_width = -1;
+    g_render_pending_para = -1;
     g_render_pending_first_page = -1;
     g_render_pending_last_page = -1;
     g_render_used_w = -1;
     layout_update_scrollbars(g_hwnd, g_doc_h);
-    InvalidateRect(g_hwnd, NULL, FALSE);
+    invalidate_after_relayout(used_w);
 }
 
 static void start_async_load(const char *path)
@@ -366,8 +536,10 @@ static void start_async_load(const char *path)
     g_load_active = 1;
     g_load_content_w = cw;
     g_render_pending_width = -1;
+    g_render_pending_para = -1;
     g_render_pending_first_page = -1;
     g_render_pending_last_page = -1;
+    g_paint_blanked = 0;
 
     /* UI mostra subito lo stato */
     SetWindowTextA(g_hwnd, "d2dview - Caricamento...");
@@ -417,7 +589,14 @@ void resume_pending_render(void)
     {
         int w = g_render_pending_width;
         g_render_pending_width = -1;
+        g_render_pending_para = -1;
         request_render(w);
+    }
+    else if (g_render_pending_para >= 0)
+    {
+        int para = g_render_pending_para;
+        g_render_pending_para = -1;
+        request_paragraph_relayout(para);
     }
     else if (g_render_pending_first_page >= 0)
     {
