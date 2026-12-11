@@ -68,7 +68,8 @@
 /* Prototipi delle funzioni usate dagli handler asincroni (definite nei
  * moduli viewer_*.c inclusi sopra; dichiarate qui per visibilita'). */
 void request_hit_test_for_preview(int doc_x, int doc_y, int is_preview, int screen_y);
-void show_document_preview(int para_index, int screen_y, int para_y);
+void show_document_preview(int para_index, int screen_y, int para_y,
+                           int click_dx, int click_dy);
 void preview_follow_main(void);
 int g_preview_hwnd_open(void);
 
@@ -100,10 +101,13 @@ static void handle_hit_result(HitResult *r)
     {
         /* Anteprima (doppio click sinistro): la modale ridisegna da zero il
          * paragrafo individuato (o il documento completo se non c'era hit). */
-        DLOG("[HIT][PREVIEW] hit=%d index=%d screen_y=%d para_y=%d\n", r->hit, r->index, r->screen_y, r->para_y);
+        DLOG("[HIT][PREVIEW] hit=%d index=%d screen_y=%d para_y=%d click=(%d,%d)\n", r->hit, r->index, r->screen_y, r->para_y, r->click_dx, r->click_dy);
         if (r->text) ld_free_string(r->text);
         int para_index = (r->hit && r->index >= 0) ? r->index : -1;
-        show_document_preview(para_index, r->screen_y, r->para_y);
+        /* click_dx/dy: offset del click dentro il box del paragrafo, cosi'
+         * la finestra puo' attivare il caret gia' nel punto cliccato. */
+        show_document_preview(para_index, r->screen_y, r->para_y,
+                              r->click_dx, r->click_dy);
         free(r);
         return;
     }

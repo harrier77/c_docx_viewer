@@ -1826,7 +1826,8 @@ static int preview_anchor_window_y(int main_client_top_screen)
  * chiude o finche' handle_edit_applied() non la distrugge dopo l'Applica.
  * Il lock g_doc_state == DOC_STATE_EDITOR viene mantenuto per tutta la vita
  * della finestra e rilasciato da preview_teardown(). */
-void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
+void show_document_preview(int para_index, int screen_y_click, int para_y_doc,
+                           int click_dx, int click_dy)
 {
     RECT rc_main;
     int  w, h, x, y;
@@ -1969,6 +1970,10 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
      * modale: stessi parametri di DocView del WM_PAINT (top_gap=0,
      * margin_y=0, zoom=1, scroll=0) piu' il box.y effettivo di litehtml. */
     g_preview.para_top_preview = 0;
+    /* Box del paragrafo isolato, riusato a fine funzione per convertire
+     * click_dx/dy (offset del click di apertura dentro il box) nel punto
+     * client della modale dove piazzare subito il caret. */
+    int para_bx = 0, para_by = 0, para_box_ok = 0;
     if (g_preview.para_doc)
     {
         int bx = 0, by = 0, bw = 0, bh = 0;
@@ -1989,6 +1994,9 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
             layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow,
                                     &content, &clip);
             g_preview.para_top_preview = content.top + by;
+            para_bx = bx;
+            para_by = by;
+            para_box_ok = 1;
         }
     }
 
@@ -2025,6 +2033,36 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
 
     preview_update_page_left();
 
+    /* Punto client della modale corrispondente al click che l'ha aperta:
+     * content del paint (page_left_doc ora aggiornato) + box del para_doc
+     * + offset del click dentro il box, scalato per lo zoom come fa il
+     * renderer. Verra' usato dopo ShowWindow per attivare il caret. */
+    int opening_caret_x = 0, opening_caret_y = 0, opening_caret_ok = 0;
+    if (g_preview.para_doc && para_box_ok)
+    {
+        DocView view;
+        RECT page, shadow, content, clip;
+        double zoom = g_preview.zoom > 0.0f ? (double)g_preview.zoom : 1.0;
+        double lx, ly;
+        view.cw = g_preview.cw;
+        view.ch = g_preview.ch;
+        view.scroll = g_preview.scroll;
+        view.scroll_x = 0;
+        view.page_w = g_preview.page_w;
+        view.page_left_doc = g_preview.page_left_doc;
+        view.zoom = 1.0;
+        view.top_gap = 0;
+        view.margin_y = 0;
+        view.bottom_gap = 0;
+        layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow,
+                                &content, &clip);
+        lx = (double)(content.left + para_bx + click_dx) * zoom;
+        ly = (double)(content.top + para_by + click_dy) * zoom;
+        opening_caret_x = (int)(lx >= 0.0 ? lx + 0.5 : lx - 0.5);
+        opening_caret_y = (int)(ly >= 0.0 ? ly + 0.5 : ly - 0.5);
+        opening_caret_ok = 1;
+    }
+
     g_doc_state = DOC_STATE_EDITOR;
 
     g_preview.hwnd = CreateWindowExW(0, PREVIEW_CLASS_NAME,
@@ -2057,6 +2095,14 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     ShowWindow(g_preview.hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(g_preview.hwnd);
     SetFocus(g_preview.hwnd);
+
+    /* Il click che ha aperto la modale vale anche come click interno:
+     * stessa funzione del WM_LBUTTONDOWN della modale, stesso punto.
+     * Se sul punto non c'e' un run (paragrafo vuoto) non succede nulla,
+     * come per un click interno equivalente. Cache ed edit_text sono
+     * gia' pronti (estratti prima della creazione della finestra). */
+    if (opening_caret_ok)
+        preview_caret_hit_test(opening_caret_x, opening_caret_y);
 }
 
 /* Mantiene la finestra di anteprima/edit ancorata al paragrafo quando

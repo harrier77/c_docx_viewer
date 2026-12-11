@@ -229,6 +229,11 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                        r->screen_y = j->screen_y;
                        r->para_y = got ? hit.y : 0;
                        r->para_h = got ? hit.h : 0;
+                       /* Offset del click dentro il box: si trasferisce
+                        * invariato nel para_doc isolato (stesso layout),
+                        * dove dara' la posizione iniziale del caret. */
+                       r->click_dx = got ? j->doc_x - hit.x : 0;
+                       r->click_dy = got ? j->doc_y - hit.y : 0;
                        DLOG("[HIT_JOB] PostMessage WM_APP_HIT_RESULT\n");
                        PostMessageA(j->hwnd, WM_APP_HIT_RESULT, 0, (LPARAM)r);
                    }

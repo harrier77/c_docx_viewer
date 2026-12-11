@@ -186,6 +186,11 @@ typedef struct HitResult
     int         screen_y;     /* coordinata Y schermo del click che ha innescato l'anteprima */
     int         para_y;       /* Y del paragrafo in coordinate documento (per posizionamento modale) */
     int         para_h;       /* Altezza del paragrafo in coordinate documento */
+    int         click_dx;     /* offset X del click dentro il box del paragrafo
+                                 (coordinate pagina meno hit.x), per piazzare
+                                 il caret della modale nel punto cliccato */
+    int         click_dy;     /* offset Y del click dentro il box del paragrafo
+                                 (coordinate pagina meno hit.y) */
 } HitResult;
 
 typedef struct RunHitResult
