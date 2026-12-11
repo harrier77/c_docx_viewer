@@ -43,6 +43,8 @@ typedef struct PreviewState
     RECT         caret_rc;   /* box caret in coordinate documento */
     int          caret_active;
     int          caret_offset; /* offset byte in edit_text */
+    int          para_y_doc;   /* Y del paragrafo in coordinate documento (-1 se non disponibile) */
+    int          nc_top;       /* spessore bordo superiore non-client */
 } PreviewState;
 
 static PreviewState g_preview;
@@ -1867,6 +1869,9 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
         }
     }
 
+    g_preview.para_y_doc = para_y_doc;
+    g_preview.nc_top     = nc_top;
+
     /* Posiziona la modale con l'area CLIENT allineata al top del paragrafo
      * cliccato nella finestra principale, in coordinate schermo e scalato
      * per lo zoom corrente. Nella modale il para_doc ha top_gap = 0 e
@@ -1938,4 +1943,30 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     ShowWindow(g_preview.hwnd, SW_SHOWNORMAL);
     SetForegroundWindow(g_preview.hwnd);
     SetFocus(g_preview.hwnd);
+}
+
+/* Mantiene la finestra di anteprima/edit ancorata al paragrafo quando
+ * la finestra principale viene scrollata. */
+void preview_sync_scroll_pos(void)
+{
+    if (!g_preview.hwnd || !IsWindow(g_preview.hwnd))
+        return;
+    if (g_preview.para_y_doc < 0 || g_preview.para_index < 0)
+        return;
+
+    RECT rc_main;
+    GetClientRect(g_hwnd, &rc_main);
+    MapWindowPoints(g_hwnd, HWND_DESKTOP, (POINT *)&rc_main, 2);
+
+    RECT rc_page, rc_shadow;
+    layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
+    double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+
+    int new_y = rc_main.top + (int)(((double)g_preview.para_y_doc + (double)rc_page.top) * zoom + 0.5) - g_preview.nc_top;
+
+    RECT rc_prev;
+    GetWindowRect(g_preview.hwnd, &rc_prev);
+
+    SetWindowPos(g_preview.hwnd, NULL, rc_prev.left, new_y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
 }

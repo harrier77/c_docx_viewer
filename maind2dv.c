@@ -422,10 +422,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_VSCROLL:
         viewer_on_vscroll(hwnd, wp);
+        preview_sync_scroll_pos();
         break;
 
     case WM_MOUSEWHEEL:
         viewer_on_mousewheel(hwnd, wp, lp);
+        preview_sync_scroll_pos();
         break;
 
     /* WM_RBUTTONDBLCLK: doppio click destro su paragrafo -> apre editor OOXML.
