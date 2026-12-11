@@ -44,6 +44,10 @@ typedef struct PreviewState
     int          caret_active;
     int          caret_offset; /* offset byte in edit_text */
     int          para_y_doc;   /* Y del paragrafo in coordinate documento (-1 se non disponibile) */
+    int          para_top_preview; /* top logico del paragrafo isolato nella
+                                      modale (coord. client a zoom 1.0):
+                                      content.top del paint + box.y di
+                                      ld_paragraph_box(para_doc, 0) */
     int          nc_top;       /* spessore bordo superiore non-client */
 } PreviewState;
 
@@ -1775,6 +1779,39 @@ cleanup:
     return para_doc;
 }
 
+/* Y (coord. schermo, top della WINDOW) che allinea il top del paragrafo
+ * disegnato nella modale a quello del paragrafo nella finestra principale.
+ *
+ * BUG originario (shift di pochi px verso l'alto all'apertura): la formula
+ * usava rc_page.top della main e assumeva il paragrafo isolato a y=0 nella
+ * modale. Entrambe le assunzioni sono false:
+ *  - la main disegna con ld_draw(..., rc_content.left, rc_content.top):
+ *    content.top = page.top + page_margin_y, con
+ *    page_margin_y = (int)(LAYOUT_VISUAL_MARGIN_Y * (zoom_layout*0.2))
+ *    = (int)(6*0.2) = 1 px logico. Usare page.top poneva la modale
+ *    1*zoom px troppo in alto.
+ *  - nella modale il paragrafo isolato sta a content.top(preview) +
+ *    box.y (placement litehtml), non necessariamente a 0: padding-top del
+ *    body residuo / space_before ereditato dagli stili possono spostarlo.
+ * Qui si misura il top reale in entrambe le viste e se ne annulla la
+ * differenza, invece di indovinarla. Vale sia all'apertura sia in
+ * preview_sync_scroll_pos() (stessa formula, prima duplicata e altrettanto
+ * sbagliata). para_top_preview e' misurato con scroll modale = 0. */
+static int preview_anchor_window_y(int main_client_top_screen)
+{
+    RECT rc_content;
+    double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+    double delta_scaled;
+    int delta;
+
+    layout_content_rect(g_doc_h, &rc_content);
+    delta = (rc_content.top + g_preview.para_y_doc) - g_preview.para_top_preview;
+    delta_scaled = (double)delta * zoom;
+    return main_client_top_screen +
+           (int)(delta_scaled >= 0.0 ? delta_scaled + 0.5 : delta_scaled - 0.5) -
+           g_preview.nc_top;
+}
+
 /* Apre la finestra non modale di anteprima. Se para_index >= 0 ridisegna da
  * zero SOLO quel paragrafo in un documento isolato; altrimenti il documento
  * completo. Ritorna subito: la finestra resta aperta finche' l'utente non la
@@ -1918,17 +1955,38 @@ void show_document_preview(int para_index, int screen_y_click, int para_y_doc)
     g_preview.para_y_doc = para_y_doc;
     g_preview.nc_top     = nc_top;
 
-    /* Posiziona la modale con l'area CLIENT allineata al top del paragrafo
-     * cliccato nella finestra principale, in coordinate schermo e scalato
-     * per lo zoom corrente. Nella modale il para_doc ha top_gap = 0 e
-     * margin_y = 0, quindi il suo top coincide con il top del client. */
+    /* Top reale del paragrafo isolato nelle coordinate logiche del client
+     * modale: stessi parametri di DocView del WM_PAINT (top_gap=0,
+     * margin_y=0, zoom=1, scroll=0) piu' il box.y effettivo di litehtml. */
+    g_preview.para_top_preview = 0;
+    if (g_preview.para_doc)
+    {
+        int bx = 0, by = 0, bw = 0, bh = 0;
+        if (ld_paragraph_box(g_preview.para_doc, 0, &bx, &by, &bw, &bh))
+        {
+            DocView view;
+            RECT page, shadow, content, clip;
+            view.cw = g_preview.cw;
+            view.ch = g_preview.ch;
+            view.scroll = g_preview.scroll;
+            view.scroll_x = 0;
+            view.page_w = g_preview.page_w;
+            view.page_left_doc = g_preview.page_left_doc;
+            view.zoom = 1.0;
+            view.top_gap = 0;
+            view.margin_y = 0;
+            view.bottom_gap = 0;
+            layout_view_paint_rects(&view, g_preview.doc_h, &page, &shadow,
+                                    &content, &clip);
+            g_preview.para_top_preview = content.top + by;
+        }
+    }
+
+    /* Posiziona la modale con il TESTO del paragrafo allineato a quello
+     * della finestra principale (vedi preview_anchor_window_y). */
     if (para_y_doc >= 0 && para_index >= 0)
     {
-        RECT rc_page, rc_shadow;
-        layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
-        double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
-
-        y = rc_main.top + (int)(((double)para_y_doc + (double)rc_page.top) * zoom + 0.5) - nc_top;
+        y = preview_anchor_window_y(rc_main.top);
     }
     else
     {
@@ -2004,11 +2062,9 @@ void preview_sync_scroll_pos(void)
     GetClientRect(g_hwnd, &rc_main);
     MapWindowPoints(g_hwnd, HWND_DESKTOP, (POINT *)&rc_main, 2);
 
-    RECT rc_page, rc_shadow;
-    layout_page_rect(g_doc_h, &rc_page, &rc_shadow);
-    double zoom = g_zoom > 0.0f ? (double)g_zoom : 1.0;
-
-    int new_y = rc_main.top + (int)(((double)g_preview.para_y_doc + (double)rc_page.top) * zoom + 0.5) - g_preview.nc_top;
+    /* Stessa formula (e stessa correzione) dell'apertura: content.top
+     * main meno il top reale del paragrafo nella modale. */
+    int new_y = preview_anchor_window_y(rc_main.top);
 
     RECT rc_prev;
     GetWindowRect(g_preview.hwnd, &rc_prev);
