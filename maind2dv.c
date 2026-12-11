@@ -353,6 +353,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000);
 
         if (!ctrl) {
+            /* Click sulla main (altro paragrafo) con la finestra ancorata
+             * aperta e modifiche in corso: applica il paragrafo in edit,
+             * come Ctrl+S. Il click e' consumato: nessuna riapertura, che
+             * richiederebbe comunque lo stato IDLE, raggiunto solo al
+             * termine asincrono dell'apply (handle_edit_applied). */
+            if (preview_try_apply_on_main_click())
+                return 0;
+            /* Click sulla main con finestra ancorata aperta ma senza
+             * modifiche: equivale a Esc, la finestra si chiude. Anche qui
+             * il click e' consumato, nessuna riapertura immediata. */
+            if (preview_try_escape_on_main_click())
+                return 0;
             /* Click singolo -> anteprima modale */
             caret_close();
             if (g_doc && g_doc_state == DOC_STATE_IDLE) {

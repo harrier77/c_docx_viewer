@@ -330,6 +330,42 @@ int preview_try_apply_shortcut(void)
     return 1;
 }
 
+/* Click sulla finestra principale con la preview aperta e testo modificato:
+ * esegue lo stesso Applica di Ctrl+S, senza riaprire alcun paragrafo.
+ * A differenza di preview_try_apply_shortcut() NON riporta il focus alla
+ * preview: il click arriva dalla main, che conserva il focus. Ritorna 1 se
+ * l'apply e' stato avviato (il click va consumato dal chiamante); 0 se non
+ * c'e' nulla da applicare. In caso di fallimento del job la preview resta
+ * aperta con le modifiche intatte (preview_apply_finished in maind2dv.c). */
+int preview_try_apply_on_main_click(void)
+{
+    if (!g_preview.hwnd || !g_preview.text_modified ||
+        g_preview.apply_pending)
+        return 0;
+
+    preview_on_apply_clicked(g_preview.hwnd);
+    return 1;
+}
+
+/* Click sulla finestra principale con la preview aperta e NESSUNA modifica:
+ * equivale al ramo di chiusura di Esc in preview_proc (VK_ESCAPE senza
+ * caret attivo): DestroyWindow, con teardown che chiude caret/renderer/
+ * para_doc e riporta lo stato a IDLE. Il ramo Esc con caret attivo
+ * (preview_caret_cancel) e' ininfluente qui perche' e' subordinato a
+ * !text_modified: il buffer coincide gia' con l'originale e il caret viene
+ * chiuso comunque dal teardown. Durante un apply in volo non si chiude:
+ * la chiusura resta di competenza di handle_edit_applied. Ritorna 1 se la
+ * finestra e' stata chiusa (il click va consumato dal chiamante). */
+int preview_try_escape_on_main_click(void)
+{
+    if (!g_preview.hwnd || g_preview.text_modified ||
+        g_preview.apply_pending)
+        return 0;
+
+    DestroyWindow(g_preview.hwnd);
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* Caret locale della modale                                           */
 /*                                                                     */

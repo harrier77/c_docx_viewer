@@ -324,6 +324,12 @@ void close_document_preview(void);
 /* Anteprima (viewer_preview.c): Ctrl+S = pulsante Applica, attivo solo a
  * finestra di anteprima aperta. */
 int  preview_try_apply_shortcut(void);
+/* Anteprima (viewer_preview.c): click sulla main con modifiche in corso =
+ * pulsante Applica (senza riapertura). Ritorna 1 se il click e' consumato. */
+int  preview_try_apply_on_main_click(void);
+/* Anteprima (viewer_preview.c): click sulla main senza modifiche = Esc
+ * (chiusura della finestra ancorata). Ritorna 1 se il click e' consumato. */
+int  preview_try_escape_on_main_click(void);
 
 
 /* REGRESSION WARNING: layout_content_width() = page_w - LAYOUT_PADDING_X is the
