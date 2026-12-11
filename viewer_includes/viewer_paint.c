@@ -7,6 +7,11 @@
 
 static void capture_last_frame(int w, int h)
 {
+    /* Invariante: durante apply/render il paint puo' mostrare un frame
+     * vuoto/intermedio; non deve mai sovrascrivere l'ultimo frame valido. */
+    if (g_render_busy || g_doc_state == DOC_STATE_APPLYING)
+        return;
+
     HDC screen = GetDC(g_hwnd);
     if (!g_last_frame_dc)
         g_last_frame_dc = CreateCompatibleDC(screen);
@@ -51,8 +56,18 @@ static void viewer_paint(HWND hwnd)
     }
     DLOG("[PAINT] BeginDraw OK\n");
 
-    /* UX: durante un render, mostra l'ultimo frame valido invece della pagina bianca. */
-    if (g_render_busy && g_last_frame_bmp &&
+    /* Documento non disegnabile in questo paint: il worker lo sta
+     * modificando (render/relayout in corso, g_render_busy) o sta
+     * applicando una modifica (DOC_STATE_APPLYING). In entrambi i casi
+     * ld_draw leggerebbe un albero a meta', quindi si tiene visibile
+     * l'ultimo frame stabile invece della pagina vuota/intermedia. */
+    int doc_unsafe = g_render_busy || g_doc_state == DOC_STATE_APPLYING;
+
+    /* UX: finche' il documento non e' di nuovo disegnabile, mostra
+     * l'ultimo frame valido invece della pagina bianca. Il frame e'
+     * riusato solo se la bitmap esiste e le dimensioni corrispondono
+     * a quelle correnti (resize/cambio documento: niente riuso). */
+    if (doc_unsafe && g_last_frame_bmp &&
         g_last_frame_w == LAY->cw && g_last_frame_h == LAY->ch)
     {
         HDC target = (HDC)g_renderer->vtbl->GetNativeTarget(g_renderer);
@@ -103,9 +118,11 @@ static void viewer_paint(HWND hwnd)
             g_doc, g_doc_h, g_render_busy, g_zoom > 0.0f ? 1.0f / g_zoom : 1.0f);
     /* Durante un apply (editor o caret) il worker sta mutando il DOM:
      * chiamare ld_draw ora leggerebbe un albero a meta' (garbage/crash).
-     * Si mostra la pagina bianca finche' il render successivo non e' pronto. */
+     * Con doc_unsafe document_draw mostra la pagina bianca: qui si
+     * arriva solo se non c'e' un frame salvato riusabile (bitmap assente
+     * o dimensioni non corrispondenti), comportamento invariato. */
     document_draw(g_doc, g_renderer, g_doc_h,
-                  g_render_busy || g_doc_state == DOC_STATE_APPLYING,
+                  doc_unsafe,
                   g_zoom > 0.0f ? 1.0f / g_zoom : 1.0f);
     DLOG("[PAINT] document_draw returned\n");
 
@@ -121,6 +138,12 @@ static void viewer_paint(HWND hwnd)
     /* Riporta il renderer a scala 1.0 (la trasformata viene reimpostata
      * a ogni WM_PAINT prima dei draw). */
     g_renderer->vtbl->ResetTransform(g_renderer);
-    capture_last_frame(LAY->cw, LAY->ch);
+    /* Aggiorna il frame salvato solo con un contenuto stabile: mai con
+     * la pagina vuota/intermedia mostrata mentre doc_unsafe. Alla fine
+     * del render/apply si torna qui con doc_unsafe = 0 e si cattura il
+     * nuovo frame (anche in caso di errore, dove lo stato e' gia'
+     * tornato IDLE/EDITOR prima dell'InvalidateRect). */
+    if (!doc_unsafe)
+        capture_last_frame(LAY->cw, LAY->ch);
     EndPaint(hwnd, &ps);
 }
