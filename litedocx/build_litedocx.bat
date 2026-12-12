@@ -29,7 +29,7 @@ if not exist "%HERE%\build_litedocx.ps1" (
   exit /b 1
 )
 
-rem Uso: build_litedocx.bat [Release|Debug]  (default: Release)
+rem Uso: build_litedocx.bat [Release|Debug|Timing|Measure]  (default: Release)
 set "CONFIG=%~1"
 if "%CONFIG%"=="" set "CONFIG=Release"
 

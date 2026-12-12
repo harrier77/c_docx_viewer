@@ -12,6 +12,10 @@
 static int  g_relayout_dirty_para = -1;
 static int  g_relayout_old_y;
 static int  g_relayout_old_h;
+/* Altezza di FLUSSO del blocco (content_h): il box del paragrafo senza
+ * l'espansione ai run fatta da cache_on_text_run per l'hit-test. p->h puo'
+ * differire di 1-3 px: il confronto con ld_paragraph_box va fatto su questa. */
+static int  g_relayout_old_flow_h;
 static int  g_relayout_old_next_y;
 static int  g_relayout_old_doc_h;
 static int  g_relayout_old_scroll;
@@ -39,6 +43,7 @@ static void relayout_capture_old_geometry(int para_index)
     g_relayout_dirty_para = para_index;
     g_relayout_old_y = p->y;
     g_relayout_old_h = p->h;
+    g_relayout_old_flow_h = p->content_h;
     /* Confine di flusso dopo il blocco: il prossimo blocco, o la fine
      * documento. Serve a capire se qualcosa DOPO si e' spostato anche
      * quando p->h non cambia (margini collassati, page-break). */
@@ -50,8 +55,8 @@ static void relayout_capture_old_geometry(int para_index)
     g_relayout_old_scroll = LAY->scroll;
     g_relayout_old_doc = g_doc;
     g_relayout_old_gen = g_load_gen;
-    DLOG("[REL_DIRTY] snapshot para=%d y=%d h=%d next_y=%d doc_h=%d scroll=%d\n",
-            para_index, p->y, p->h, g_relayout_old_next_y, g_doc_h, LAY->scroll);
+    RLOG("[REL_DIRTY] snapshot para=%d y=%d h=%d flow_h=%d next_y=%d doc_h=%d scroll=%d\n",
+            para_index, p->y, p->h, p->content_h, g_relayout_old_next_y, g_doc_h, LAY->scroll);
 }
 
 /* Invalidazione mirata dopo il render di un paragrafo modificato.
@@ -75,6 +80,21 @@ static void invalidate_after_relayout(int used_w)
     p = layout_cache_find_block(g_layout_cache, g_relayout_dirty_para);
     if (!p)
         goto full;
+
+    /* Diagnostica: la cache puo' contenere piu' nodi con lo stesso id
+     * (on_paragraph_start ripetuto quando i run si alternano tra
+     * paragrafi). Stampa tutti i candidati con il loro ordine. */
+    if (g_layout_cache->blocks)
+    {
+        int i;
+        for (i = 0; i < g_layout_cache->block_count; i++)
+        {
+            LayoutParagraph *bp = g_layout_cache->blocks[i];
+            if (bp && bp->id == g_relayout_dirty_para)
+                RLOG("[REL_BLOCK] para=%d slot=%d order=%d y=%d h=%d flow_h=%d runs=%d\n",
+                        bp->id, i, bp->order, bp->y, bp->h, bp->content_h, bp->run_count);
+        }
+    }
 
     /* delta != 0 oppure qualcosa dopo si e' spostato (flow_delta) oppure
      * e' cambiata l'altezza documento: l'area sporca arriva a fine
@@ -117,21 +137,21 @@ static void invalidate_after_relayout(int used_w)
     rc_doc = rc;
     if (IntersectRect(&rc, &rc_doc, &rc_client) && !IsRectEmpty(&rc))
     {
-        DLOG("[REL_DIRTY] para=%d old=(%d,%d) new=(%d,%d) delta=%d flow=%d invalidate=(%ld,%ld,%ld,%ld)\n",
+        RLOG("[REL_DIRTY] para=%d old=(%d,%d) new=(%d,%d) delta=%d flow=%d invalidate=(%ld,%ld,%ld,%ld)\n",
                 g_relayout_dirty_para, g_relayout_old_y, g_relayout_old_h,
                 p->y, p->h, delta, flow_delta, rc.left, rc.top, rc.right, rc.bottom);
         InvalidateRect(g_hwnd, &rc, FALSE);
     }
     else
     {
-        DLOG("[REL_DIRTY] para=%d fuori viewport, nessuna invalidazione\n",
+        RLOG("[REL_DIRTY] para=%d fuori viewport, nessuna invalidazione\n",
                 g_relayout_dirty_para);
     }
     relayout_forget_old_geometry();
     return;
 
 full:
-    DLOG("[REL_DIRTY] fallback invalidazione completa (para=%d cache=%p valid=%d gen=%u/%u scroll=%d/%d w=%d/%d blanked=%d)\n",
+    RLOG("[REL_DIRTY] fallback invalidazione completa (para=%d cache=%p valid=%d gen=%u/%u scroll=%d/%d w=%d/%d blanked=%d)\n",
             g_relayout_dirty_para, (void *)g_layout_cache,
             g_layout_cache ? g_layout_cache->valid : 0,
             g_relayout_old_gen, g_load_gen, g_relayout_old_scroll, LAY->scroll,
@@ -219,6 +239,11 @@ static void request_render_ex(int w, JobKind job_kind, int para_index)
     j->doc = g_doc;
     j->content_w = w;
     j->para_index = para_index;
+    /* Fase 3: altezza del blocco prima dell'edit, per confrontare la misura
+     * locale con il risultato del render completo. 0 = snapshot non valido. */
+    j->old_h = (job_kind == JOB_RELAYOUT_PARAGRAPH && g_relayout_dirty_para == para_index)
+                   ? g_relayout_old_flow_h
+                   : 0;
     g_render_busy = 1;
     g_render_doc = g_doc;
     g_render_used_w = w;
@@ -677,7 +702,7 @@ void request_caret_apply(int para_index, const char *text)
     j->ooxml = 0;
     j->caret = 1;
     g_doc_state = DOC_STATE_APPLYING;
-    DLOG("[CARET] enqueue JOB_APPLY_EDIT para=%d gen=%u\n", para_index, j->gen);
+    CLOG("[CARET] enqueue JOB_APPLY_EDIT para=%d gen=%u\n", para_index, j->gen);
     enqueue_job(j);
 }
 

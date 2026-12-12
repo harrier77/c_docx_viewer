@@ -357,6 +357,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int screen_x = (short)LOWORD(lp);
         int screen_y = (short)HIWORD(lp);
         BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000);
+        CLOG("[CARET] WM_LBUTTONDOWN ctrl=%d screen=(%d,%d) preview=%d caret_active=%d\n",
+             (int)ctrl, screen_x, screen_y,
+             g_preview.hwnd != NULL, g_caret_active);
 
         if (!ctrl) {
             /* Click sulla main (altro paragrafo) con la finestra ancorata

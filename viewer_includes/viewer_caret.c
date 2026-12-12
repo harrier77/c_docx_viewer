@@ -274,22 +274,39 @@ int caret_begin_from_point(int doc_x, int doc_y)
     char *text;
     int run_off, offset;
 
-    DLOG("[CARET] begin doc=(%d,%d) cache=%p valid=%d state=%d busy=%d load=%d\n",
+    CLOG("[CARET] begin doc=(%d,%d) cache=%p valid=%d state=%d busy=%d load=%d\n",
             doc_x, doc_y, (void*)g_layout_cache,
             g_layout_cache ? g_layout_cache->valid : -1,
             g_doc_state, g_render_busy, g_load_active);
-    if (!g_doc || !g_layout_cache || !g_layout_cache->valid)
+    if (!g_doc || !g_layout_cache || !g_layout_cache->valid) {
+        CLOG("[CARET] FAIL: no doc/layout cache (doc=%p cache=%p valid=%d)\n",
+             (void*)g_doc, (void*)g_layout_cache,
+             g_layout_cache ? g_layout_cache->valid : -1);
         return 0;
-    if (g_doc_state != DOC_STATE_IDLE || g_render_busy || g_load_active)
+    }
+    if (g_doc_state != DOC_STATE_IDLE || g_render_busy || g_load_active) {
+        CLOG("[CARET] FAIL: not idle (state=%d render_busy=%d load_active=%d)\n",
+             g_doc_state, g_render_busy, g_load_active);
         return 0;
+    }
 
     run = layout_cache_find_run_at(g_layout_cache, doc_x, doc_y, &para);
-    DLOG("[CARET] find_run_at -> run=%p para=%p\n", (void*)run, (void*)para);
-    if (!run || !para || !run->text || !run->text[0])
+    CLOG("[CARET] find_run_at -> run=%p para=%p\n", (void*)run, (void*)para);
+    if (!run || !para) {
+        CLOG("[CARET] FAIL: no run at doc=(%d,%d)\n", doc_x, doc_y);
         return 0;
+    }
+    if (!run->text || !run->text[0]) {
+        CLOG("[CARET] FAIL: run text empty (run=%p text=%p)\n",
+             (void*)run, (void*)run->text);
+        return 0;
+    }
 
     text = ld_paragraph_get_text(g_doc, para->id);
-    if (!text) return 0;
+    if (!text) {
+        CLOG("[CARET] FAIL: ld_paragraph_get_text id=%d\n", para->id);
+        return 0;
+    }
 
     caret_map_runs((LayoutParagraph *)para, text);
     caret_close();
@@ -297,6 +314,8 @@ int caret_begin_from_point(int doc_x, int doc_y)
     g_caret_text = _strdup(text);
     g_caret_original = _strdup(text);
     if (!g_caret_text || !g_caret_original) {
+        CLOG("[CARET] FAIL: _strdup (text=%p original=%p)\n",
+             (void*)g_caret_text, (void*)g_caret_original);
         caret_close();
         ld_free_string(text);
         return 0;
@@ -306,7 +325,7 @@ int caret_begin_from_point(int doc_x, int doc_y)
     g_caret_gen = g_layout_cache->generation;
     run_off = caret_offset_in_run(run, doc_x);
     offset = run->char_start >= 0 ? run->char_start + run_off : 0;
-    DLOG("[CARET] map run='%.20s' char_start=%d char_end=%d run_off=%d run_x=%d doc_x=%d\n",
+    CLOG("[CARET] map run='%.20s' char_start=%d char_end=%d run_off=%d run_x=%d doc_x=%d\n",
          run->text ? run->text : "", run->char_start, run->char_end,
          run_off, run->x, doc_x);
     /* Se il click e' sul bordo destro o oltre il run, piazza il caret a fine run. */
@@ -332,7 +351,7 @@ int caret_begin_from_point(int doc_x, int doc_y)
     g_caret_reanchor = 0;
 
     ld_free_string(text);
-    DLOG("[CARET] opened para=%d offset=%d run_box=(%d,%d %dx%d) caret_rc=(%ld,%ld)\n",
+    CLOG("[CARET] opened para=%d offset=%d run_box=(%d,%d %dx%d) caret_rc=(%ld,%ld)\n",
             g_caret_para, g_caret_offset,
             g_caret_run.x, g_caret_run.y, g_caret_run.w, g_caret_run.h,
             g_caret_rc.left, g_caret_rc.top);
@@ -419,7 +438,7 @@ static void caret_replace_range(int from, int to, const char *insert)
 void caret_on_char(const char *utf8)
 {
     if (!g_caret_active || !g_caret_text || !utf8 || !utf8[0]) return;
-    DLOG("[CARET] on_char '%s' offset=%d len=%d\n", utf8, g_caret_offset, (int)strlen(g_caret_text));
+    CLOG("[CARET] on_char '%s' offset=%d len=%d\n", utf8, g_caret_offset, (int)strlen(g_caret_text));
     caret_replace_range(g_caret_offset, g_caret_offset, utf8);
     caret_update_pos_from_text();
     caret_schedule_commit();
@@ -518,7 +537,7 @@ void caret_on_key(int vk)
 
 void caret_on_timer(void)
 {
-    DLOG("[CARET] timer fired active=%d timer=%d\n", g_caret_active, g_caret_timer);
+    CLOG("[CARET] timer fired active=%d timer=%d\n", g_caret_active, g_caret_timer);
     if (!g_caret_active || !g_caret_timer) return;
     g_caret_timer = 0;
     if (g_hwnd) KillTimer(g_hwnd, LD_CARET_TIMER_ID);
@@ -538,7 +557,7 @@ void caret_on_timer(void)
         return;
     }
 
-    DLOG("[CARET] commit para=%d len=%d text='%.40s'\n",
+    CLOG("[CARET] commit para=%d len=%d text='%.40s'\n",
             g_caret_para, (int)strlen(g_caret_text), g_caret_text);
     /* Il documento litehtml ha affinita' di thread col worker: la modifica
      * va accodata come job, NON chiamata dal thread UI (crash). */

@@ -165,6 +165,7 @@ typedef struct Job
     int         doc_x;
     int         doc_y;
     int         para_index;
+    int         old_h;     /* altezza del blocco prima dell'edit (rilayout paragrafo) */
     int         gen;
     int         epoch;
     int         ooxml;

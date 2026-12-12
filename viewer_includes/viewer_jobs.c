@@ -188,22 +188,77 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
             break;
 
         case JOB_RELAYOUT_PARAGRAPH:
-            /* FASE 1: identico a JOB_RENDER.  Il job dedicato esiste solo per
-             * trasportare para_index al worker: le fasi successive sostituiranno
-             * ld_render() con il rilayout del solo paragrafo. */
-            LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "start ld_render (paragraph relayout - Fase 1)");
+        {
+            /* FASE 3: prototipo di misura. ld_relayout_block() misura il
+             * paragrafo in un mini-documento (stessi stili e larghezza) e
+             * riporta new_h/delta/deps. Il fallback e' OBBLIGATORIO: dopo un
+             * edit il documento principale non e' layoutato, quindi si esegue
+             * comunque il render completo e si confrontano i due risultati
+             * per validare la misura locale. */
+            ld_block_layout bl = {0};
+            LARGE_INTEGER  t0, t1, freq;
+            int            actual_box = 0;
+            int            ax = 0, ay = 0, aw = 0, ah = 0;
+            int            actual_delta = 0;
+            int            match = -1;
+            double         local_ms = 0.0, full_ms = 0.0;
+
+            LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "start local measure + full ld_render (Fase 3)");
             if (j->doc && !g_shutdown)
             {
-                DLOG("[REL_JOB] para=%d content_w=%d full ld_render (Fase 1)\n",
-                        j->para_index, j->content_w);
+                QueryPerformanceFrequency(&freq);
+                QueryPerformanceCounter(&t0);
+                int local_ok = ld_relayout_block(j->doc, j->para_index, j->content_w,
+                                                 j->old_h, &bl);
+                QueryPerformanceCounter(&t1);
+                local_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+
+                QueryPerformanceCounter(&t0);
                 ld_render(j->doc, j->content_w);
+                QueryPerformanceCounter(&t1);
+                full_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+
+                actual_box = ld_paragraph_box(j->doc, j->para_index, &ax, &ay, &aw, &ah);
+                if (actual_box && j->old_h > 0)
+                    actual_delta = ah - j->old_h;
+                if (local_ok && bl.simple && actual_box)
+                    match = (bl.new_h == ah) ? 1 : 0;
+                /* DLOG/TLOG possono essere compilati via (build release):
+                 * mantieni le misure "usate" per non generare warning. */
+                (void)match;
+                (void)actual_delta;
+                (void)local_ms;
+                (void)full_ms;
+                RLOG("[REL_LOCAL] para=%d local_ok=%d simple=%d ok=%d fallback=%d deps=0x%x "
+                     "old_h=%d local_h=%d delta=%d actual_h=%d actual_delta=%d match=%d "
+                     "local_ms=%.2f full_ms=%.2f\n",
+                     j->para_index, local_ok, bl.simple, bl.ok, bl.fallback, bl.deps,
+                     j->old_h, bl.new_h, bl.delta, actual_box ? ah : -1, actual_delta,
+                     match, local_ms, full_ms);
+                RLOG("[REL_LOCAL_TIME] para=%d local=%.2f ms full=%.2f ms ratio=%.1f%%\n",
+                     j->para_index, local_ms, full_ms,
+                     full_ms > 0.0 ? (local_ms * 100.0 / full_ms) : 0.0);
             }
             worker_extract_layout(j->doc, j->content_w);
+#if REL_MEASURE_LOGS
+            /* Diagnostica disallineamento: il box letto prima e dopo
+             * l'estrazione dovrebbe essere identico (nessun layout in mezzo).
+             * Se cambia, get_placement non e' stabile durante la draw pass;
+             * se resta 1449 ma la cache ha 1450, al collection time si legge
+             * un altro valore dallo stesso elemento. */
+            {
+                int bx = 0, by = 0, bw = 0, bh = 0;
+                int box_after = ld_paragraph_box(j->doc, j->para_index, &bx, &by, &bw, &bh);
+                RLOG("[REL_BOX2] para=%d before_extract=%d after_extract=%d\n",
+                     j->para_index, actual_box ? ah : -1, box_after ? bh : -1);
+            }
+#endif
             LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "ld_render done, posting WM_APP_RENDER_DONE");
             if (!g_shutdown)
                 PostMessageA(j->hwnd, WM_APP_RENDER_DONE,
                              (WPARAM)j->content_w, (LPARAM)j->doc);
             break;
+        }
 
        case JOB_HIT_TEST:
            {
