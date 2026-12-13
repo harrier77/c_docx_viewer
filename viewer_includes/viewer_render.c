@@ -438,6 +438,59 @@ static void apply_loaded_doc(unsigned id, void *doc)
     }
 }
 
+/* Coda comune di un render (completo o locale): smaltisce i lavori in
+ * attesa, aggiorna le scrollbar e invalida l'area sporca. Estratta da
+ * on_render_done per essere riusata dal rilayout locale (Fase 4b). */
+static void finish_render_tail(int used_w)
+{
+    /* Pending width (resize) ha priorita' su pending range/paragraph */
+    if (!g_load_active && g_render_pending_width >= 0 && g_render_pending_width != used_w)
+    {
+        int w = g_render_pending_width;
+        g_render_pending_width = -1;
+        g_render_pending_para = -1;
+        relayout_forget_old_geometry();
+        request_render(w);
+        /* Non processare pending range se c'era pending width */
+        g_render_pending_first_page = -1;
+        g_render_pending_last_page = -1;
+        layout_update_scrollbars(g_hwnd, g_doc_h);
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        return;
+    }
+
+    /* Pending range (scroll) */
+    if (!g_load_active && g_render_pending_first_page >= 0)
+    {
+        int first = g_render_pending_first_page;
+        int last = g_render_pending_last_page;
+        g_render_pending_first_page = -1;
+        g_render_pending_last_page = -1;
+        relayout_forget_old_geometry();
+        request_render_range(first, last);
+        return;
+    }
+
+    /* Pending paragraph relayout (edit arrivato mentre un render era in
+     * corso): coalescato all'ultimo paragrafo. Lo snapshot non e' piu'
+     * valido, quindi il prossimo done invalidera' tutta la finestra. */
+    if (!g_load_active && g_render_pending_para >= 0)
+    {
+        int para = g_render_pending_para;
+        g_render_pending_para = -1;
+        request_paragraph_relayout(para);
+        return;
+    }
+
+    g_render_pending_width = -1;
+    g_render_pending_para = -1;
+    g_render_pending_first_page = -1;
+    g_render_pending_last_page = -1;
+    g_render_used_w = -1;
+    layout_update_scrollbars(g_hwnd, g_doc_h);
+    invalidate_after_relayout(used_w);
+}
+
 static void on_render_done(void *doc, int used_w)
 {
     if (g_shutdown)
@@ -500,52 +553,7 @@ static void on_render_done(void *doc, int used_w)
         DLOG("[RENDER_DONE] ERROR: g_layout_cache is NULL!\n");
     }
 
-    /* Pending width (resize) ha priorita' su pending range/paragraph */
-    if (!g_load_active && g_render_pending_width >= 0 && g_render_pending_width != used_w)
-    {
-        int w = g_render_pending_width;
-        g_render_pending_width = -1;
-        g_render_pending_para = -1;
-        relayout_forget_old_geometry();
-        request_render(w);
-        /* Non processare pending range se c'era pending width */
-        g_render_pending_first_page = -1;
-        g_render_pending_last_page = -1;
-        layout_update_scrollbars(g_hwnd, g_doc_h);
-        InvalidateRect(g_hwnd, NULL, FALSE);
-        return;
-    }
-
-    /* Pending range (scroll) */
-    if (!g_load_active && g_render_pending_first_page >= 0)
-    {
-        int first = g_render_pending_first_page;
-        int last = g_render_pending_last_page;
-        g_render_pending_first_page = -1;
-        g_render_pending_last_page = -1;
-        relayout_forget_old_geometry();
-        request_render_range(first, last);
-        return;
-    }
-
-    /* Pending paragraph relayout (edit arrivato mentre un render era in
-     * corso): coalescato all'ultimo paragrafo. Lo snapshot non e' piu'
-     * valido, quindi il prossimo done invalidera' tutta la finestra. */
-    if (!g_load_active && g_render_pending_para >= 0)
-    {
-        int para = g_render_pending_para;
-        g_render_pending_para = -1;
-        request_paragraph_relayout(para);
-        return;
-    }
-
-    g_render_pending_width = -1;
-    g_render_pending_para = -1;
-    g_render_pending_first_page = -1;
-    g_render_pending_last_page = -1;
-    g_render_used_w = -1;
-    layout_update_scrollbars(g_hwnd, g_doc_h);
-    invalidate_after_relayout(used_w);
+    finish_render_tail(used_w);
 }
 
 static void start_async_load(const char *path)

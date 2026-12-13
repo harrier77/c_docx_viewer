@@ -43,6 +43,9 @@ namespace litedocx
       public:
         StyleCache() : m_para_count(0), m_run_count(0) {}
 
+        // Chiave semantica dello stile di paragrafo (per confronti tra documenti).
+        static std::string para_style_key(const ParaProps& p) { return para_props_to_key(p); }
+
         // ParaProps -> class name (es. "p12"). Restituisce class name vuoto se nessuna proprietà.
         const std::string& get_para_class(const ParaProps& p)
         {

@@ -131,6 +131,11 @@ namespace litehtml
         void                         rebuild_render_tree();
 
         void append_children_from_string(element& parent, const char* str, bool replace_existing);
+        /* Sostituisce i figli di target con quelli di source, riassegnando a
+         * questo documento il riferimento (m_doc) di tutto il sottoalbero.
+         * Usato dall'edit in-place di un paragrafo: gli elementi arrivano da
+         * un mini-documento (misura/cattura) che viene poi distrutto. */
+        void adopt_children(element& target, element& source);
         void dump(dumper& cout);
 
         // see doc/document_createFromString.txt

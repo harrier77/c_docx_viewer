@@ -713,6 +713,80 @@ LayoutParagraph *layout_cache_find_block(LayoutCache *cache, int id)
     return NULL;
 }
 
+int layout_cache_find_block_index(LayoutCache *cache, int id)
+{
+    if (!cache || id < 0 || !cache->blocks) return -1;
+    for (int i = 0; i < cache->block_count; i++) {
+        LayoutParagraph *p = cache->blocks[i];
+        if (p && p->id == id) return i;
+    }
+    return -1;
+}
+
+LayoutParagraph *layout_cache_take_block(LayoutCache *cache, int index)
+{
+    if (!cache || index < 0 || index >= cache->block_count)
+        return NULL;
+    LayoutParagraph *p = cache->blocks[index];
+    if (!p) return NULL;
+
+    /* Sgancia dall'albero e compatta l'indice: il chiamante diventa
+     * proprietario del blocco (es. cattura dal mini-documento). */
+    if (p->prev_sibling)
+        p->prev_sibling->next_sibling = p->next_sibling;
+    else if (p->parent)
+        p->parent->first_child = p->next_sibling;
+    if (p->next_sibling)
+        p->next_sibling->prev_sibling = p->prev_sibling;
+    p->parent = NULL;
+    p->prev_sibling = NULL;
+    p->next_sibling = NULL;
+
+    for (int i = index; i < cache->block_count - 1; i++)
+        cache->blocks[i] = cache->blocks[i + 1];
+    cache->block_count--;
+    if (cache->paragraph_count > 0)
+        cache->paragraph_count--;
+    return p;
+}
+
+void layout_cache_free_block(LayoutParagraph *p)
+{
+    if (!p) return;
+    runs_free_list(p->runs);
+    free(p);
+}
+
+/* Stessa identita' di font tra due run (i campi copiati da cache_on_text_run
+ * restano validi anche quando l'handle originale viene liberato). */
+static int run_font_matches(const TextRun *a, const TextRun *b)
+{
+    return a->font_size == b->font_size &&
+           a->bold      == b->bold &&
+           a->italic    == b->italic &&
+           a->underline == b->underline &&
+           a->strike    == b->strike &&
+           strcmp(a->family, b->family) == 0;
+}
+
+/* Cerca un handle di font vivo con la stessa identita' del run dato. */
+static void *find_live_font_handle(LayoutCache *cache, LayoutParagraph *skip,
+                                  const TextRun *proto)
+{
+    int i;
+    for (i = 0; i < cache->block_count; i++)
+    {
+        LayoutParagraph *p = cache->blocks[i];
+        TextRun *r;
+        if (!p || p == skip)
+            continue;
+        for (r = p->runs; r; r = r->next)
+            if (r->font_handle && run_font_matches(proto, r))
+                return r->font_handle;
+    }
+    return NULL;
+}
+
 int layout_cache_splice_block(LayoutCache *cache, int index,
                               LayoutParagraph *fresh, int *out_delta)
 {
@@ -727,6 +801,32 @@ int layout_cache_splice_block(LayoutCache *cache, int index,
      * sarebbero indicizzati separatamente e non sappiamo ricucirli qui. */
     if (old->first_child || fresh->first_child)
         return 0;
+
+    /* I run di 'fresh' vengono da un mini-documento che viene distrutto:
+     * i suoi font_handle muoiono con lui. Riaggancia ogni run a un handle
+     * vivo con la stessa identita' (prima nel blocco sostituito, poi nel
+     * resto della cache). Senza corrispondenza niente splice. */
+    {
+        TextRun *fr;
+        for (fr = fresh->runs; fr; fr = fr->next)
+        {
+            TextRun *orun;
+            void *live = NULL;
+            if (!fr->font_handle)
+                continue;
+            for (orun = old->runs; orun; orun = orun->next)
+                if (orun->font_handle && run_font_matches(fr, orun))
+                {
+                    live = orun->font_handle;
+                    break;
+                }
+            if (!live)
+                live = find_live_font_handle(cache, old, fr);
+            if (!live)
+                return 0;
+            fr->font_handle = live;
+        }
+    }
 
     int old_h = old->h;
     int dy = old->y - fresh->y;

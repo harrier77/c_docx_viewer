@@ -202,16 +202,65 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
             int            actual_delta = 0;
             int            match = -1;
             double         local_ms = 0.0, full_ms = 0.0;
+            /* Fase 4: cache temporanea che riceve il blocco ricalcolato dal
+             * mini-documento (paragrafi + run via g_cache_ops). Non viene
+             * ancora spliced: prima si valida contro il render completo. */
+            LayoutCache   *cap = layout_cache_create();
 
             LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "start local measure + full ld_render (Fase 3)");
             if (j->doc && !g_shutdown)
             {
                 QueryPerformanceFrequency(&freq);
                 QueryPerformanceCounter(&t0);
-                int local_ok = ld_relayout_block(j->doc, j->para_index, j->content_w,
-                                                 j->old_h, &bl);
+                int local_ok = ld_relayout_block_capture(j->doc, j->para_index, j->content_w,
+                                                         j->old_h, &bl, &g_cache_ops, cap);
                 QueryPerformanceCounter(&t1);
                 local_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+#if REL_MEASURE_LOGS
+                /* Blocco catturato dal mini-documento: id 0 (unico paragrafo
+                 * del mini-doc), y relativa all'origine del mini-documento. */
+                if (cap && cap->block_count > 0)
+                {
+                    LayoutParagraph *cp = cap->blocks[0];
+                    RLOG("[REL_CAP] para=%d id=%d pos=(%d,%d) size=%dx%d flow_h=%d runs=%d align=%d\n",
+                         j->para_index, cp->id, cp->x, cp->y, cp->w, cp->h,
+                         cp->content_h, cp->run_count, (int)cp->alignment);
+                }
+                else
+                    RLOG("[REL_CAP] para=%d nessun blocco catturato\n", j->para_index);
+#endif
+
+                /* Fase 4b: cattura fedele e nessuna dipendenza oltre il
+                 * contenuto -> splice sul thread UI e salto del render
+                 * completo. Ogni altra combinazione resta sul percorso
+                 * Fase 3 (render completo obbligatorio). */
+                if (incr_splice_enabled() && cap && cap->block_count > 0 &&
+                    bl.simple && (bl.deps & ~(unsigned)LD_BLOCK_DEP_CONTENT) == 0 &&
+                    j->old_h > 0 && cap->blocks[0]->run_count > 0 &&
+                    cap->blocks[0]->content_h == bl.new_h &&
+                    layout_cache_find_block(g_layout_cache, j->para_index))
+                {
+                    LayoutParagraph *fresh = layout_cache_take_block(cap, 0);
+                    LocalRelayout *lr = fresh
+                        ? (LocalRelayout *)calloc(1, sizeof(*lr)) : NULL;
+                    if (lr)
+                    {
+                        fresh->id = j->para_index;
+                        lr->block = fresh;
+                        lr->para_index = j->para_index;
+                        lr->flow_delta = bl.delta;
+                        RLOG("[REL_SPLICE] para=%d mode=local union=%d flow=%d runs=%d\n",
+                             j->para_index, fresh->h - j->old_h, lr->flow_delta,
+                             fresh->run_count);
+                        PostMessageA(j->hwnd, WM_APP_RELAYOUT_LOCAL, 0, (LPARAM)lr);
+                        layout_cache_destroy(cap);
+                        break;
+                    }
+                    if (fresh)
+                        layout_cache_free_block(fresh);
+                }
+                RLOG("[REL_SPLICE] para=%d mode=full (simple=%d deps=0x%x old_h=%d)\n",
+                     j->para_index, bl.simple, bl.deps, j->old_h);
 
                 QueryPerformanceCounter(&t0);
                 ld_render(j->doc, j->content_w);
@@ -252,7 +301,24 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                 RLOG("[REL_BOX2] para=%d before_extract=%d after_extract=%d\n",
                      j->para_index, actual_box ? ah : -1, box_after ? bh : -1);
             }
+            /* Confronto blocco catturato vs blocco reale nella cache dopo il
+             * render completo: se coincidono, lo splice della Fase 4 e'
+             * lecito. La y differisce per costruzione (il mini-doc parte da 0). */
+            {
+                LayoutParagraph *rp = layout_cache_find_block(g_layout_cache, j->para_index);
+                LayoutParagraph *cp = (cap && cap->block_count > 0) ? cap->blocks[0] : NULL;
+                if (rp && cp)
+                    RLOG("[REL_CAP] para=%d real=(%d,%d %dx%d h=%d flow=%d runs=%d) "
+                         "cap=(%d,%d %dx%d h=%d flow=%d runs=%d) match=%d\n",
+                         j->para_index, rp->x, rp->y, rp->w, rp->h, rp->h,
+                         rp->content_h, rp->run_count, cp->x, cp->y, cp->w,
+                         cp->h, cp->h, cp->content_h, cp->run_count,
+                         (rp->x == cp->x && rp->w == cp->w && rp->h == cp->h &&
+                          rp->run_count == cp->run_count) ? 1 : 0);
+            }
 #endif
+            if (cap)
+                layout_cache_destroy(cap);
             LOG_JOB(JOB_RELAYOUT_PARAGRAPH, "ld_render done, posting WM_APP_RENDER_DONE");
             if (!g_shutdown)
                 PostMessageA(j->hwnd, WM_APP_RENDER_DONE,

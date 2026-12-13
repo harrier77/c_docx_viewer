@@ -349,6 +349,14 @@ typedef struct ld_layout_cache_ops
  */
 void ld_set_layout_cache_callbacks(void* doc, const ld_layout_cache_ops* ops, void* user);
 
+/* Fase 4: come ld_relayout_block(), ma durante la misura esegue anche la
+ * draw pass di estrazione sul mini-documento consegnando paragrafi e run ai
+ * callback 'ops' (user = cache temporanea del chiamante). Il blocco cosi'
+ * catturato e' pronto per essere spliced nella cache reale. Ritorna 1 se la
+ * misura e' stata eseguita. */
+int ld_relayout_block_capture(void* doc, int para_index, int max_width, int old_h,
+                              ld_block_layout* out, const ld_layout_cache_ops* ops, void* user);
+
 /* Extract layout by performing a draw pass with the registered callbacks.
  * Must be called after ld_render() has completed layout.
  * Does not produce visible output; only invokes the callbacks.

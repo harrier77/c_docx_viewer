@@ -241,7 +241,11 @@ static void handle_edit_applied(EditResult *r)
             ld_clear_page_cache(g_doc);
             if (g_layout_cache)
             {
-                layout_cache_invalidate(g_layout_cache);
+                /* Fase 4b: con lo splice attivo la cache resta valida (serve
+                 * al blocco catturato); se il rilayout locale fallisce il
+                 * worker la invalida comunque prima del render completo. */
+                if (!incr_splice_enabled())
+                    layout_cache_invalidate(g_layout_cache);
                 ld_set_layout_cache_callbacks(g_doc, &g_cache_ops, g_layout_cache);
             }
             g_layout_epoch++;
@@ -303,7 +307,11 @@ static void handle_edit_applied(EditResult *r)
         relayout_capture_old_geometry(r->para_index);
         if (g_layout_cache)
         {
-            layout_cache_invalidate(g_layout_cache);
+            /* Fase 4b: con lo splice attivo la cache resta valida finche' il
+             * worker non ha deciso: locale (splice sul thread UI) o fallback
+             * (render completo + estrazione, che la invalida). */
+            if (!incr_splice_enabled())
+                layout_cache_invalidate(g_layout_cache);
             /* Re-register layout cache callbacks on the new document */
             DLOG("[EDIT] Re-registering layout cache callbacks\n");
             ld_set_layout_cache_callbacks(g_doc, &g_cache_ops, g_layout_cache);
@@ -329,6 +337,53 @@ static void handle_edit_applied(EditResult *r)
         }
     }
     free(r);
+}
+
+/* Fase 4b: commit del rilayout locale sul thread UI (unico proprietario
+ * della cache). Sostituisce il blocco editato, trasla i successivi e
+ * aggiorna altezza documento/scrollbar; la coda di finish_render_tail
+ * gestisce pending e invalidazione mirata. */
+static void handle_relayout_local(LocalRelayout *lr)
+{
+    int idx = -1;
+    int union_delta = 0;
+
+    if (!lr)
+        return;
+    g_render_busy = 0;
+    g_render_doc = NULL;
+    if (!g_shutdown && g_layout_cache && g_layout_cache->valid)
+        idx = layout_cache_find_block_index(g_layout_cache, lr->para_index);
+    if (!g_shutdown && idx >= 0 &&
+        layout_cache_splice_block(g_layout_cache, idx, lr->block, &union_delta))
+    {
+        lr->block = NULL;
+        layout_cache_shift_after(g_layout_cache, idx, lr->flow_delta);
+        g_doc_h += lr->flow_delta;
+        if (g_doc_h < 0)
+            g_doc_h = 0;
+        g_doc_content_w = g_layout_cache->layout_width;
+        RLOG("[REL_SPLICE] para=%d idx=%d union=%d flow=%d doc_h=%d total=%d\n",
+             lr->para_index, idx, union_delta, lr->flow_delta, g_doc_h,
+             g_layout_cache->total_height);
+        caret_reanchor_after_render();
+        /* Se un edit successivo ha gia' sovrascritto lo snapshot, il
+         * mirato non e' affidabile: si invalida tutto (il job pendente
+         * del paragrafo nuovo ricostruira' comunque la sua area). */
+        if (g_relayout_dirty_para != lr->para_index)
+            relayout_forget_old_geometry();
+        finish_render_tail(g_layout_cache->layout_width);
+    }
+    else
+    {
+        RLOG("[REL_SPLICE] para=%d splice non riuscito: invalidazione completa\n",
+             lr->para_index);
+        relayout_forget_old_geometry();
+        InvalidateRect(g_hwnd, NULL, FALSE);
+    }
+    if (lr->block)
+        layout_cache_free_block(lr->block);
+    free(lr);
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -527,6 +582,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_APP_EDIT_APPLIED:
         handle_edit_applied((EditResult *)lp);
+        return 0;
+
+    case WM_APP_RELAYOUT_LOCAL:
+        handle_relayout_local((LocalRelayout *)lp);
         return 0;
 
     case WM_COMMAND:

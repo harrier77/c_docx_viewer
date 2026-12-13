@@ -238,9 +238,22 @@ LayoutParagraph *layout_cache_block_at(LayoutCache *cache, int index);
  * quando la cache e' stata ricostruita dal worker. O(blocchi). */
 LayoutParagraph *layout_cache_find_block(LayoutCache *cache, int id);
 
+/* Indice in blocks[] del blocco con id dato, -1 se assente. */
+int layout_cache_find_block_index(LayoutCache *cache, int id);
+
+/* Sgancia il blocco 'index' dall'albero e dall'indice: il chiamante ne
+ * diventa proprietario (vedi layout_cache_free_block). */
+LayoutParagraph *layout_cache_take_block(LayoutCache *cache, int index);
+
+/* Libera un blocco detached (run + struttura). NON libera i font. */
+void layout_cache_free_block(LayoutParagraph *para);
+
 /* Sostituisce il blocco 'index' con 'fresh' (detached, runs inclusi) e
  * restituisce in *out_delta la variazione di altezza (new_h - old_h).
  * Il blocco fresh mantiene la y di flusso del blocco sostituito.
+ * I font_handle di 'fresh' vengono riagganciati a handle vivi della cache
+ * con la stessa identita' (quelli del mini-documento muoiono con lui):
+ * se non c'e' corrispondenza la funzione fallisce senza modifiche.
  * Incrementa cache->generation. Restituisce 1 se OK. */
 int layout_cache_splice_block(LayoutCache *cache, int index,
                               LayoutParagraph *fresh, int *out_delta);

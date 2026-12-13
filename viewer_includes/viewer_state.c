@@ -130,6 +130,7 @@ static int g_cb_init;
 #define WM_APP_RUN_HIT_RESULT   (WM_APP + 5)
 #define WM_APP_PARA_XML_READY   (WM_APP + 6)
 #define WM_APP_EDIT_APPLIED     (WM_APP + 7)
+#define WM_APP_RELAYOUT_LOCAL   (WM_APP + 8)
 
 typedef enum JobKind
 {
@@ -263,6 +264,38 @@ static int      g_layout_complete = 0;       /* layout completo dopo primo full 
 /* Layout Cache (Fase 3) */
 #include "layout_cache.h"
 static LayoutCache *g_layout_cache = NULL;
+
+/* Fase 4b: risultato del rilayout locale. Il blocco e' detached dalla
+ * cache temporanea del worker e viene spliced nella cache reale sul thread
+ * UI (unico proprietario). */
+typedef struct LocalRelayout
+{
+    LayoutParagraph *block;       /* proprietario: thread UI */
+    int              para_index;
+    int              flow_delta;  /* variazione di content_h (altezza di flusso) */
+} LocalRelayout;
+
+/* Fase 4b: splice+skip del render completo.
+ * ATTENZIONE: il paint della finestra principale disegna l'albero litehtml
+ * (document_draw -> ld_draw), e ld_paragraph_set_ooxml ricostruisce l'intero
+ * documento azzerando m_full_layout_done. Saltare ld_render lascia quindi
+ * l'albero non layoutato e la pagina si vede corrotta: il salto resta
+ * sperimentale e richiede DOCXVIEW_INCR=2. Qualsiasi altro valore (o
+ * variabile assente) lascia il percorso Fase 3, con render completo. */
+static int incr_splice_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+    {
+        const char *env = getenv("DOCXVIEW_INCR");
+        enabled = (env && env[0] == '2' && env[1] == '\0') ? 1 : 0;
+        /* Una riga sola per processo: se manca, lo splice non e' attivo. */
+        RLOG("[REL_SPLICE] DOCXVIEW_INCR=%s -> %d (2 = splice+skip)\n",
+             env ? env : "(unset)", enabled);
+    }
+    return enabled;
+}
+
 
 /* Editor constants */
 #define LD_PARA_EDIT_CLASS   L"D2DParaEditClass"
