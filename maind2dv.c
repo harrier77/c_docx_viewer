@@ -347,6 +347,13 @@ static void handle_relayout_local(LocalRelayout *lr)
 {
     int idx = -1;
     int union_delta = 0;
+#if REL_MEASURE_LOGS
+    /* Invariante di deriva: ld_height(doc) e cache->total_height crescono
+     * dello stesso delta a ogni splice, quindi la loro differenza (padding
+     * e margini di pagina, costante per documento) non deve cambiare. */
+    static int inv_base = 0;
+    static int inv_have_base = 0;
+#endif
 
     if (!lr)
         return;
@@ -366,6 +373,21 @@ static void handle_relayout_local(LocalRelayout *lr)
         RLOG("[REL_SPLICE] para=%d idx=%d union=%d flow=%d doc_h=%d total=%d\n",
              lr->para_index, idx, union_delta, lr->flow_delta, g_doc_h,
              g_layout_cache->total_height);
+#if REL_MEASURE_LOGS
+        if (g_doc)
+        {
+            int ld_h = ld_height(g_doc);
+            int offset = ld_h - g_layout_cache->total_height;
+            if (!inv_have_base)
+            {
+                inv_base = offset;
+                inv_have_base = 1;
+            }
+            RLOG("[REL_INV] para=%d ld_h=%d total=%d offset=%d base=%d match=%d\n",
+                 lr->para_index, ld_h, g_layout_cache->total_height,
+                 offset, inv_base, offset == inv_base);
+        }
+#endif
         caret_reanchor_after_render();
         /* Se un edit successivo ha gia' sovrascritto lo snapshot, il
          * mirato non e' affidabile: si invalida tutto (il job pendente
