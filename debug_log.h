@@ -22,7 +22,7 @@
 #define REL_MEASURE_LOGS 0
 #endif
 
-/* Log dedicati alla diagnosi del caret inline ([CARET_*]: Ctrl+Click ed
+/* Log dedicati alla diagnosi del caret inline ([CARET_*]: click ed
  * edit nella finestra principale). Attivi con -DCARET_DEBUG_LOGS=1. */
 #ifndef CARET_DEBUG_LOGS
 #define CARET_DEBUG_LOGS 0
