@@ -281,17 +281,25 @@ typedef struct LocalRelayout
  * documento azzerando m_full_layout_done. Saltare ld_render lascia quindi
  * l'albero non layoutato e la pagina si vede corrotta: il salto resta
  * sperimentale e richiede DOCXVIEW_INCR=2. Qualsiasi altro valore (o
- * variabile assente) lascia il percorso Fase 3, con render completo. */
+ * variabile assente) lascia il percorso Fase 3, con render completo.
+ * DOCXVIEW_INCR_DEFAULT=2 (solo build di debug) rende 2 il valore quando
+ * la variabile non e' impostata; Release lascia 0 e DOCXVIEW_INCR=0/1
+ * forza comunque il percorso vecchio. */
+#ifndef DOCXVIEW_INCR_DEFAULT
+#define DOCXVIEW_INCR_DEFAULT 0
+#endif
+
 static int incr_splice_enabled(void)
 {
     static int enabled = -1;
     if (enabled < 0)
     {
         const char *env = getenv("DOCXVIEW_INCR");
-        enabled = (env && env[0] == '2' && env[1] == '\0') ? 1 : 0;
-        /* Una riga sola per processo: se manca, lo splice non e' attivo. */
-        RLOG("[REL_SPLICE] DOCXVIEW_INCR=%s -> %d (2 = splice+skip)\n",
-             env ? env : "(unset)", enabled);
+        enabled = env ? (env[0] == '2' && env[1] == '\0')
+                      : (DOCXVIEW_INCR_DEFAULT == 2);
+        /* Una riga sola per processo: se manca, vale il default di build. */
+        RLOG("[REL_SPLICE] DOCXVIEW_INCR=%s (default=%d) -> %d (2 = splice+skip)\n",
+             env ? env : "(unset)", DOCXVIEW_INCR_DEFAULT, enabled);
     }
     return enabled;
 }
