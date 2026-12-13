@@ -100,6 +100,17 @@ namespace litehtml
         pixel_t                      height() const;
         pixel_t                      content_width() const;
         pixel_t                      content_height() const;
+        /* Rilayout locale: il sottoalbero di un blocco e' stato riposizionato
+         * di dy, quindi anche l'altezza del documento cambia di dy senza
+         * dover rifare il walk completo di calc_document_size(). */
+        void                         adjust_document_height(pixel_t dy)
+        {
+            m_size.height += dy;
+            if(m_size.height < 0_px)
+            {
+                m_size.height = 0_px;
+            }
+        }
         void                         add_stylesheet(const char* str, const char* baseurl, const char* media);
         bool                         on_mouse_over(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
                                                    const std::function<void(const position&)>& redraw_box);

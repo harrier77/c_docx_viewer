@@ -357,6 +357,16 @@ void ld_set_layout_cache_callbacks(void* doc, const ld_layout_cache_ops* ops, vo
 int ld_relayout_block_capture(void* doc, int para_index, int max_width, int old_h,
                               ld_block_layout* out, const ld_layout_cache_ops* ops, void* user);
 
+/* Fase 4 (strada 2): rilayout del solo paragrafo dentro l'albero reale, senza
+ * ricostruire il documento ne' rilanciare il layout completo. Riesegue il
+ * layout del render item del paragrafo con lo stesso containing block del
+ * layout precedente, poi trasla i fratelli successivi del delta e propaga il
+ * delta agli antenati (le posizioni in litehtml sono relative al genitore).
+ * Riempie out->old_h/new_h/delta (altezze di flusso). Ritorna 1 se il rilayout
+ * e' stato applicato, 0 su gate conservativi falliti: il chiamante DEVE allora
+ * ricadere sul render completo. */
+int ld_relayout_paragraph_tree(void* doc, int para_index, int max_width, ld_block_layout* out);
+
 /* Extract layout by performing a draw pass with the registered callbacks.
  * Must be called after ld_render() has completed layout.
  * Does not produce visible output; only invokes the callbacks.

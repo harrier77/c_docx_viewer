@@ -230,11 +230,28 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                     RLOG("[REL_CAP] para=%d nessun blocco catturato\n", j->para_index);
 #endif
 
+                /* Fase 4 (strada 2): rilayout del solo paragrafo dentro
+                 * l'albero reale (nessuna ricostruzione, nessun layout
+                 * completo). Se riesce, l'albero e' gia' coerente col nuovo
+                 * testo e il salto del render diventa possibile; altrimenti i
+                 * gate conservativi hanno detto no e si ricade. */
+                ld_block_layout tl      = {0};
+                LARGE_INTEGER   tt0, tt1;
+                int             tree_ok = 0;
+                double          tree_ms = 0.0;
+                QueryPerformanceCounter(&tt0);
+                tree_ok = ld_relayout_paragraph_tree(j->doc, j->para_index, j->content_w, &tl);
+                QueryPerformanceCounter(&tt1);
+                tree_ms = (double)(tt1.QuadPart - tt0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+                RLOG("[REL_TREE] para=%d ok=%d old_h=%d new_h=%d delta=%d ms=%.2f\n",
+                     j->para_index, tree_ok, tl.old_h, tl.new_h, tl.delta, tree_ms);
+                (void)tree_ms;
+
                 /* Fase 4b: cattura fedele e nessuna dipendenza oltre il
                  * contenuto -> splice sul thread UI e salto del render
                  * completo. Ogni altra combinazione resta sul percorso
                  * Fase 3 (render completo obbligatorio). */
-                if (incr_splice_enabled() && cap && cap->block_count > 0 &&
+                if (incr_splice_enabled() && tree_ok && cap && cap->block_count > 0 &&
                     bl.simple && (bl.deps & ~(unsigned)LD_BLOCK_DEP_CONTENT) == 0 &&
                     j->old_h > 0 && cap->blocks[0]->run_count > 0 &&
                     cap->blocks[0]->content_h == bl.new_h &&
@@ -248,9 +265,12 @@ static DWORD WINAPI WorkerProc(LPVOID arg)
                         fresh->id = j->para_index;
                         lr->block = fresh;
                         lr->para_index = j->para_index;
-                        lr->flow_delta = bl.delta;
-                        RLOG("[REL_SPLICE] para=%d mode=local union=%d flow=%d runs=%d\n",
-                             j->para_index, fresh->h - j->old_h, lr->flow_delta,
+                        /* Il delta dell'albero e' quello che il documento
+                         * applica davvero: la cache segue lui (bl.delta del
+                         * mini-doc e' solo un riscontro). */
+                        lr->flow_delta = tl.delta;
+                        RLOG("[REL_SPLICE] para=%d mode=local union=%d flow=%d mini=%d runs=%d\n",
+                             j->para_index, fresh->h - j->old_h, lr->flow_delta, bl.delta,
                              fresh->run_count);
                         PostMessageA(j->hwnd, WM_APP_RELAYOUT_LOCAL, 0, (LPARAM)lr);
                         layout_cache_destroy(cap);

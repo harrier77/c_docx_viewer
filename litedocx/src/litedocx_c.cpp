@@ -2451,6 +2451,141 @@ int relayout_block_impl(ld_doc* h, int para_index, int max_width, int old_h,
         return finish(0);
     }
 }
+
+/* Fase 4 (strada 2): rilayout del solo paragrafo dentro l'albero reale.
+ *
+ * In litehtml le posizioni dei render item sono relative al content box del
+ * genitore: se il paragrafo cambia altezza basta rieseguire il layout del suo
+ * render item (con lo stesso containing block del layout precedente), poi
+ * traslare del delta i fratelli successivi e propagare il delta alle altezze
+ * degli antenati. I sottoalberi traslati non vanno ri-layoutati: le loro
+ * posizioni interne restano valide rispetto al genitore.
+ *
+ * Gate conservativi (ogni fallimento -> 0, il chiamante ricade sul render
+ * completo): niente float/posizionati nel sottoalbero, nessun antenato con
+ * altezza fissa (il delta non si propagherebbe ai fratelli). */
+static int relayout_paragraph_in_tree(ld_doc* h, int para_index, int max_width,
+                                     ld_block_layout* out)
+{
+    (void)max_width; /* il containing block e' gia' memorizzato nel render item */
+    if(!h || !h->doc || !h->doc->root() || !out)
+        return 0;
+
+    out->simple   = 0;
+    out->ok       = 0;
+    out->fallback = 1;
+
+    litehtml::element::ptr pel = find_paragraph_element(h->doc->root(), para_index);
+    if(!pel)
+        return 0;
+    auto ri = pel->get_render_item();
+    if(!ri)
+        return 0;
+    auto parent = ri->parent();
+    if(!parent)
+        return 0;
+    if(block_has_out_of_flow(pel))
+        return 0;
+    /* Float/posizionati nei fratelli PRECEDENTI: il formato del genitore
+     * potrebbe ancora essere attivo e restringere le righe del paragrafo.
+     * La scansione dei sottoalberi precedenti e' O(documento) in nodi ma non
+     * fa layout: costo trascurabile rispetto all'edit. */
+    for(auto cur = pel; cur && cur->parent(); cur = cur->parent())
+    {
+        for(const auto& sib : cur->parent()->children())
+        {
+            if(sib == cur)
+                break;
+            if(block_has_out_of_flow(sib))
+                return 0;
+        }
+    }
+    for(auto a = parent; a && !a->is_root(); a = a->parent())
+    {
+        if(!a->css().get_height().is_predefined())
+            return 0;
+    }
+
+    const litehtml::position old_place = pel->get_placement();
+    const litehtml::pixel_t  old_h     = ri->pos().height;
+    /* Geometria valida solo se il documento e' gia' stato layoutato almeno
+     * una volta (dopo un rebuild completo tutte le posizioni sono azzerate e
+     * il containing block memorizzato e' vuoto). */
+    if(old_h.value() <= 0.0f || ri->last_containing_block().render_width.value.value() <= 0.0f)
+        return 0;
+
+    /* Stessa chiamata del genitore durante il layout completo: il contesto
+     * memorizzato e' quello di allora, il formato e' locale (nessun float). */
+    ri->render(ri->left(), ri->top(), ri->last_containing_block(), nullptr);
+
+    const litehtml::pixel_t new_h = ri->pos().height;
+    /* Shift ESATTO (float) dei fratelli: le altezze litehtml sono
+     * frazionarie, troncare accumulerebbe errore a ogni edit. Il delta
+     * intero esposto al chiamante e' invece la differenza delle altezze
+     * troncate, la stessa grandezza che usa la cache a blocchi. */
+    const litehtml::pixel_t shift = new_h - old_h;
+    const int               delta = static_cast<int>(new_h) - static_cast<int>(old_h);
+
+    if(shift.value() != 0.0f)
+    {
+        bool found = false;
+        for(auto& sib : parent->children())
+        {
+            if(sib == ri)
+            {
+                found = true;
+                continue;
+            }
+            if(found && sib)
+                sib->pos().y += shift;
+        }
+        /* Antenati: cresce l'altezza e si spostano i loro fratelli successivi. */
+        for(auto a = parent; a; a = a->parent())
+        {
+            a->pos().height += shift;
+            auto up = a->parent();
+            if(!up)
+                break;
+            bool seen = false;
+            for(auto& sib : up->children())
+            {
+                if(sib == a)
+                {
+                    seen = true;
+                    continue;
+                }
+                if(seen && sib)
+                    sib->pos().y += shift;
+            }
+        }
+        h->doc->adjust_document_height(shift);
+    }
+
+    /* La geometria delle pagine dipende dalle y dei page-break: da rifare.
+     * L'albero resta comunque layoutato per intero (solo il paragrafo e i
+     * successivi sono cambiati), quindi il full layout e' di nuovo valido. */
+    h->m_page_heights.clear();
+    h->m_page_y_offsets.clear();
+    h->m_last_rendered_page = -1;
+    h->m_full_layout_done  = true;
+
+    const litehtml::position new_place = pel->get_placement();
+    out->para_index = para_index;
+    out->old_x      = static_cast<int>(old_place.x);
+    out->old_y      = static_cast<int>(old_place.y);
+    out->old_w      = static_cast<int>(old_place.width);
+    out->old_h      = static_cast<int>(old_h);
+    out->new_x      = static_cast<int>(new_place.x);
+    out->new_y      = static_cast<int>(new_place.y);
+    out->new_w      = static_cast<int>(new_place.width);
+    out->new_h      = static_cast<int>(new_h);
+    out->delta      = delta;
+    out->simple     = 1;
+    out->ok         = 1;
+    out->fallback   = 0;
+    return 1;
+}
+
 } // namespace
 
 int ld_relayout_block(void* doc, int para_index, int max_width, int old_h, ld_block_layout* out)
@@ -2464,6 +2599,18 @@ int ld_relayout_block_capture(void* doc, int para_index, int max_width, int old_
 {
     return relayout_block_impl(static_cast<ld_doc*>(doc), para_index, max_width, old_h,
                                ops, user, out);
+}
+
+int ld_relayout_paragraph_tree(void* doc, int para_index, int max_width, ld_block_layout* out)
+{
+    try
+    {
+        return relayout_paragraph_in_tree(static_cast<ld_doc*>(doc), para_index, max_width, out);
+    }
+    catch(...)
+    {
+        return 0;
+    }
 }
 
 void ld_invalidate_font_cache(void* doc)
