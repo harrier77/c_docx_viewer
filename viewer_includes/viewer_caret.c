@@ -202,7 +202,17 @@ static void caret_map_runs(LayoutParagraph *p, const char *text)
         {
             int n = (int)strlen(r->text);
             const char *found = NULL;
-            if (cursor <= len) found = strstr(text + cursor, r->text);
+            if (text && cursor <= len && strncmp(text + cursor, r->text, n) == 0) {
+                /* Caso normale: il run inizia esattamente dove siamo. Il mapping
+                 * sequenziale e' esatto e copre tutto il testo: usare strstr qui
+                 * agganciava la PRIMA occorrenza (es. uno spazio ripetuto),
+                 * spostando i run successivi all'indietro e lasciando l'offset
+                 * del caret (fine paragrafo) oltre l'ultimo run. */
+                found = text + cursor;
+            } else if (text && cursor <= len) {
+                /* Run fuori sequenza (testo trasformato): cerca piu' avanti. */
+                found = strstr(text + cursor, r->text);
+            }
             if (found) {
                 r->char_start = (int)(found - text);
                 r->char_end = r->char_start + n;
@@ -264,7 +274,9 @@ static void caret_schedule_commit(void)
     if (!g_hwnd) return;
     if (g_caret_timer) KillTimer(g_hwnd, LD_CARET_TIMER_ID);
     g_caret_timer = 1;
-    SetTimer(g_hwnd, LD_CARET_TIMER_ID, LD_CARET_DEBOUNCE_MS, NULL);
+    SetTimer(g_hwnd, LD_CARET_TIMER_ID,
+             incr_splice_enabled() ? LD_CARET_DEBOUNCE_INCR_MS : LD_CARET_DEBOUNCE_MS,
+             NULL);
 }
 
 int caret_begin_from_point(int doc_x, int doc_y)
@@ -368,8 +380,10 @@ void caret_close(void)
     }
     free(g_caret_text);
     free(g_caret_original);
+    free(g_caret_committed);
     g_caret_text = NULL;
     g_caret_original = NULL;
+    g_caret_committed = NULL;
     g_caret_active = 0;
     g_caret_para = -1;
     g_caret_offset = 0;
@@ -562,6 +576,11 @@ void caret_on_timer(void)
     /* Il documento litehtml ha affinita' di thread col worker: la modifica
      * va accodata come job, NON chiamata dal thread UI (crash). */
     g_caret_reanchor = 1;
+    /* Snapshot del testo committato: se durante il job l'utente digita
+     * ancora, g_caret_text cambia e il re-anchor non deve usarlo per
+     * mappare i run del commit precedente (vedi caret_reanchor_after_render). */
+    free(g_caret_committed);
+    g_caret_committed = _strdup(g_caret_text);
     request_caret_apply(g_caret_para, g_caret_text);
     /* Il caret resta "attivo" ma invisibile finche' non arriva il re-anchor. */
     if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE);
@@ -575,9 +594,13 @@ void caret_reanchor_after_render(void)
     if (!g_caret_reanchor) return;
     /* Se un altro job e' gia' partito (render o apply), la cache puo' essere
      * invalidata mentre la leggiamo: rimanda al prossimo RENDER_DONE. */
-    if (g_render_busy || g_doc_state != DOC_STATE_IDLE) return;
+    if (g_render_busy || g_doc_state != DOC_STATE_IDLE) {
+        CLOG("[CARET] reanchor rinviato busy=%d state=%d\n", g_render_busy, g_doc_state);
+        return;
+    }
     g_caret_reanchor = 0;
     if (!g_caret_active || !g_layout_cache || !g_layout_cache->valid) {
+        CLOG("[CARET] reanchor: cache invalida -> close\n");
         caret_close();
         return;
     }
@@ -587,6 +610,7 @@ void caret_reanchor_after_render(void)
         para = p;
     }
     if (!para) {
+        CLOG("[CARET] reanchor: para=%d non trovato -> close\n", g_caret_para);
         caret_close();
         return;
     }
@@ -597,6 +621,23 @@ void caret_reanchor_after_render(void)
             break;
     }
     if (!r) {
+        /* L'offset puo' cadere oltre l'ultimo run mappato: il caret a fine
+         * paragrafo e' un caso normale, non un errore. Prima qui si chiudeva
+         * il caret, perdendolo a meta' digitazione. Si clampa sull'ultimo run
+         * utile e si resta vivi: il prossimo timer riconmette il testo. */
+        /*int text_changed = g_caret_committed && g_caret_text &&  strcmp(g_caret_text, g_caret_committed) != 0; unused variable*/
+        for (r = para->runs; r && r->next; r = r->next) {}
+        if (r && r->char_start >= 0 && r->char_end > r->char_start) {
+            if (g_caret_offset < r->char_start) g_caret_offset = r->char_start;
+            if (g_caret_offset > r->char_end) g_caret_offset = r->char_end;
+            caret_set_from_run(para, r, g_caret_offset);
+            CLOG("[CARET] reanchor: offset clampato su run (offset=%d changed=%d)\n",
+                 g_caret_offset, text_changed);
+            if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE);
+            return;
+        }
+        CLOG("[CARET] reanchor: nessun run per offset=%d changed=%d -> close\n",
+             g_caret_offset, text_changed);
         caret_close();
         return;
     }

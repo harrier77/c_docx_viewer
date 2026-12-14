@@ -402,6 +402,10 @@ static void handle_relayout_local(LocalRelayout *lr)
              lr->para_index);
         relayout_forget_old_geometry();
         InvalidateRect(g_hwnd, NULL, FALSE);
+        /* Se un commit del caret aspettava il re-anchor, senza questa chiamata
+         * resterebbe invisibile per sempre: qui non arrivera' nessun altro
+         * render a risvegliarlo. */
+        caret_reanchor_after_render();
     }
     if (lr->block)
         layout_cache_free_block(lr->block);

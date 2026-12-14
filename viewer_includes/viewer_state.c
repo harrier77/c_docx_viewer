@@ -344,6 +344,10 @@ static int       g_editor_class_registered = 0;
  * usa ld_paragraph_replace_text, che prova a preservare i run via OOXML.
  * ------------------------------------------------------------------ */
 #define LD_CARET_DEBOUNCE_MS  300
+/* Con lo splice attivo un commit costa ~5-10 ms invece del render completo:
+ * 80 ms resta sotto la soglia di percezione (~100 ms) e aggrega comunque
+ * raffiche di tasti veloci e il key-repeat. */
+#define LD_CARET_DEBOUNCE_INCR_MS 80
 #define LD_CARET_TIMER_ID     31
 
 static int       g_caret_active = 0;
@@ -354,6 +358,7 @@ static int       g_caret_timer = 0;       /* 1 = commit pendente */
 static int       g_caret_reanchor = 0;    /* ri-ancora dopo il render */
 static char     *g_caret_text = NULL;     /* testoplain modificabile (UTF-8) */
 static char     *g_caret_original = NULL; /* testo originale, per confronto */
+static char     *g_caret_committed = NULL;/* testo dell'ultimo commit in volo */
 static RECT      g_caret_rc = {0};        /* box caret in coordinate documento */
 
 /* Shared function declarations */
