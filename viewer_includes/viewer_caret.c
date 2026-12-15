@@ -241,15 +241,34 @@ static void caret_set_from_run(const LayoutParagraph *para, const TextRun *r,
 {
     int base = r->char_start >= 0 ? r->char_start : 0;
     int local = offset_in_para - base;
+    const char *measure_text;
+    int ry;
+
     if (local < 0) local = 0;
-    if (r->text && local > (int)strlen(r->text)) local = (int)strlen(r->text);
+    /* I run NON contengono gli spazi tra le parole: un offset caduto dopo
+     * uno spazio (appena inserito) veniva clampato alla lunghezza del testo
+     * del run e il caret tornava indietro di una posizione, pur essendo il
+     * testo corretto. Si misura sul testo del paragrafo, come gia' fa
+     * caret_update_pos_from_text; mai su r->text, che dopo uno splice puo'
+     * puntare a memoria liberata. */
+    if (g_caret_text) {
+        int len = (int)strlen(g_caret_text);
+        if (base < 0) base = 0;
+        if (base > len) base = len;
+        if (local > len - base) local = len - base;
+        measure_text = g_caret_text + base;
+    } else {
+        int run_len = r->text ? (int)strlen(r->text) : 0;
+        if (local > run_len) local = run_len;
+        measure_text = r->text ? r->text : "";
+    }
 
     /* TextRun::y e' relativa al paragrafo: il caret usa coordinate
      * assolute come il resto del viewer. */
-    int ry = layout_run_abs_y(para, r);
+    ry = layout_run_abs_y(para, r);
     g_caret_run = *r;
     g_caret_run.y = ry;
-    g_caret_rc.left = r->x + caret_prefix_width(r, local, r->text ? r->text : "");
+    g_caret_rc.left = r->x + caret_prefix_width(&g_caret_run, local, measure_text);
     g_caret_rc.top = ry;
     g_caret_rc.right = g_caret_rc.left + 1;
     g_caret_rc.bottom = ry + (r->h > 0 ? r->h : 20);
