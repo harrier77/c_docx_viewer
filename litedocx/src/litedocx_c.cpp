@@ -815,28 +815,37 @@ namespace
                 int para_id = -1;
                 litehtml::position para_pos;
                 int best_dist = 2000000000;
+                int best_overlap = 0;
                 for (const auto& ep : extract_paras) {
                     const litehtml::position& pp = ep.second;
                     int px = static_cast<int>(pp.x);
                     int py = static_cast<int>(pp.y);
                     int pw = static_cast<int>(pp.width);
                     int ph = static_cast<int>(pp.height);
-                    if (x >= px && x < px + pw &&
-                        y >= py && y < py + ph) {
-                        para_id = ep.first;
-                        para_pos = pp;
-                        break;
-                    }
                     /* Il testo viene disegnato all'altezza della baseline,
                      * che puo' cadere pochi pixel FUORI dal box del
                      * paragrafo (es. prima riga a y=95 con box a y=96).
-                     * Cerca il paragrafo piu' vicino in entrambi i versi:
-                     * il vecchio fallback considerava solo dy > 0 e
+                     * Il vecchio fallback considerava solo dy > 0 e
                      * perdeva tutti i run della prima riga. */
                     int dx = x < px ? px - x : (x > px + pw ? x - (px + pw) : 0);
                     int dy = y < py ? py - y : (y > py + ph ? y - (py + ph) : 0);
                     int dist = dx * dx + dy * dy;
-                    if (dist < best_dist) {
+                    /* Sovrapposizione verticale run/box: un run puo'
+                     * sporgere di 1-2 px sopra il box del paragrafo (box
+                     * della baseline), e il box del paragrafo PRECEDENTE
+                     * che lo tocca per 1 px non deve catturarlo. Prima il
+                     * primo box contenente il punto vinceva subito: il run
+                     * della prima riga del paragrafo N finiva nel
+                     * paragrafo N-1, che restava senza entry in cache e
+                     * quindi non editabile col caret. */
+                    int vtop = y > py ? y : py;
+                    int vbottom = (y + h_px) < (py + ph) ? (y + h_px) : (py + ph);
+                    int overlap = vbottom - vtop;
+                    if (overlap < 0) overlap = 0;
+                    if (overlap > best_overlap ||
+                        (overlap == best_overlap && overlap > 0 && dist < best_dist) ||
+                        (best_overlap == 0 && overlap == 0 && dist < best_dist)) {
+                        best_overlap = overlap;
                         best_dist = dist;
                         para_id = ep.first;
                         para_pos = pp;
