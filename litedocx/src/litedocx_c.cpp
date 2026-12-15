@@ -1447,6 +1447,81 @@ static std::string paragraph_style_id(const std::string& p_xml)
  * Indice nel vettore corrisponde a data-ld-paragraph-index assegnato in DocxBuilder.
  * REGRESSION FIX: senza questo, ld_paragraph_get_ooxml restituiva 0 (vettore vuoto)
  * e l'editor non si apriva ("Paragrafo N senza OOXML"). */
+/* Posizione p inizia davvero con il tag <w:p? Scarta i falsi match
+ * (<w:pPr, <w:pict, <w:pgSz, <w:pStyle, ...). */
+static bool is_wp_open_tag(const std::string& xml, size_t p)
+{
+    if (p + 4 >= xml.size()) return false;
+    char c = xml[p + 4];
+    return c == ' ' || c == '>' || c == '/' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static size_t next_wp_open(const std::string& xml, size_t from)
+{
+    size_t p = from;
+    while (true)
+    {
+        p = xml.find("<w:p", p);
+        if (p == std::string::npos) return p;
+        if (is_wp_open_tag(xml, p)) return p;
+        p += 4;
+    }
+}
+
+/* Span [start, end) dell'n-esimo paragrafo <w:p>. Consapevole dei
+ * self-closing (<w:p .../>) e dei <w:p> annidati (es. textbox dentro un run):
+ * il vecchio find("<w:p") + primo </w:p> faceva slittare tutti gli indici
+ * dopo il primo paragrafo self-closing, disallineando paragraph_ooxml dal
+ * DOM (edit applicati all'OOXML di un altro paragrafo). */
+static bool find_nth_paragraph_span(const std::string& xml, int n,
+                                    size_t* out_start, size_t* out_end)
+{
+    size_t pos = 0;
+    int count = 0;
+    while (true)
+    {
+        size_t start = next_wp_open(xml, pos);
+        if (start == std::string::npos) return false;
+        size_t gt = xml.find('>', start);
+        if (gt == std::string::npos) return false;
+        if (xml[gt - 1] == '/') /* <w:p .../> */
+        {
+            if (count == n) { *out_start = start; *out_end = gt + 1; return true; }
+            pos = gt + 1;
+            count++;
+            if (count > 100000) return false;
+            continue;
+        }
+        size_t scan = gt + 1;
+        int depth = 0;
+        size_t end = std::string::npos;
+        while (scan < xml.size())
+        {
+            size_t open = next_wp_open(xml, scan);
+            size_t close = xml.find("</w:p>", scan);
+            if (open != std::string::npos && (close == std::string::npos || open < close))
+            {
+                size_t ogt = xml.find('>', open);
+                if (ogt == std::string::npos) break;
+                if (xml[ogt - 1] != '/') depth++;
+                scan = ogt + 1;
+            }
+            else if (close != std::string::npos)
+            {
+                if (depth == 0) { end = close + 6; break; }
+                depth--;
+                scan = close + 6;
+            }
+            else break;
+        }
+        if (end == std::string::npos) return false;
+        if (count == n) { *out_start = start; *out_end = end; return true; }
+        pos = end;
+        count++;
+        if (count > 100000) return false;
+    }
+}
+
 static void extract_paragraph_ooxml(litedocx::DocxModel& model)
 {
     model.paragraph_ooxml.clear();
@@ -1455,16 +1530,10 @@ static void extract_paragraph_ooxml(litedocx::DocxModel& model)
     {
         model.paragraph_ooxml.reserve(1024);
     }
-    size_t pos = 0;
-    int count = 0;
-    while (true) {
-        // Find next <w:p ...>
-        size_t start = xml.find("<w:p", pos);
-        if (start == std::string::npos) break;
-        // Find matching </w:p>
-        size_t end = xml.find("</w:p>", start);
-        if (end == std::string::npos) break;
-        end += 6; // include </w:p>
+    for (int count = 0; count <= 1000; count++) /* safety */
+    {
+        size_t start = 0, end = 0;
+        if (!find_nth_paragraph_span(xml, count, &start, &end)) break;
         model.paragraph_ooxml.emplace_back(xml, start, end - start);
 
 #if D2D_DEBUG_LOGS
@@ -1475,10 +1544,6 @@ static void extract_paragraph_ooxml(litedocx::DocxModel& model)
                 count, style.c_str(), litedocx::style_is_heading(style) ? 1 : 0,
                 p_xml.find("<w:pPr") != std::string::npos ? 1 : 0, p_xml.size());
 #endif
-
-        pos = end;
-        count++;
-        if (count > 1000) break; // safety
     }
 }
 
@@ -3909,25 +3974,10 @@ int ld_paragraph_get_ooxml(void* doc, int index, char** out_xml)
 
 static bool replace_nth_paragraph(std::string& xml, int n, const std::string& replacement)
 {
-    size_t pos = 0;
-    int count = 0;
-    while (true)
-    {
-        size_t start = xml.find("<w:p", pos);
-        if (start == std::string::npos) break;
-        size_t end = xml.find("</w:p>", start);
-        if (end == std::string::npos) break;
-        end += 6; // include </w:p>
-        if (count == n)
-        {
-            xml.replace(start, end - start, replacement);
-            return true;
-        }
-        pos = end;
-        ++count;
-        if (count > 100000) break;
-    }
-    return false;
+    size_t start = 0, end = 0;
+    if (!find_nth_paragraph_span(xml, n, &start, &end)) return false;
+    xml.replace(start, end - start, replacement);
+    return true;
 }
 
 int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)

@@ -347,7 +347,7 @@ static int       g_editor_class_registered = 0;
 /* Con lo splice attivo un commit costa ~5-10 ms invece del render completo:
  * 80 ms resta sotto la soglia di percezione (~100 ms) e aggrega comunque
  * raffiche di tasti veloci e il key-repeat. */
-#define LD_CARET_DEBOUNCE_INCR_MS 80
+#define LD_CARET_DEBOUNCE_INCR_MS 50
 #define LD_CARET_TIMER_ID     31
 
 static int       g_caret_active = 0;
