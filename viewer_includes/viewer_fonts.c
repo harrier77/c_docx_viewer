@@ -187,10 +187,12 @@ static void *cb_create_font(const char *fam, int size, int bold, int italic,
     }
 
     if (fm) {
-        /* height = ascent + descent + line_gap (similar to tmHeight) */
+        /* height = ascent + descent + line_gap (similar to tmHeight).
+         * Nessun moltiplicatore: l'interlinea "singola" del DOCX corrisponde
+         * all'altezza naturale della riga del font (CSS line-height:normal). */
         float height_f = handle->ascent + handle->descent + handle->line_gap;
         fm->font_size   = size;
-        fm->height = (int)(height_f * 1.15f);  /* Word-like 1.15 line spacing */
+        fm->height = (int)(height_f + 0.5f);
         fm->ascent = (int)(handle->ascent + 0.5f);
         fm->descent = (int)(handle->descent + 0.5f);
         fm->x_height = (int)(x_height + 0.5f);

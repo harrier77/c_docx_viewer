@@ -61,7 +61,7 @@ void docx_html_free(docx_html *out);
  * support var(--...)). Returns a pointer to a static buffer valid until the
  * next call with a different font_px.
  */
-const char *docx_default_css(int font_px);
+const char *docx_default_css(int font_px, const char *font);
 
 #ifdef __cplusplus
 }

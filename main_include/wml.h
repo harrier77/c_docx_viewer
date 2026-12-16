@@ -24,6 +24,7 @@ typedef struct wml_style {
     char id[64];        /* w:styleId */
     char based_on[64];  /* w:basedOn w:val (catena di ereditarieta') */
     char jc[16];        /* w:jc w:val dentro w:pPr, "" se assente */
+    char font[64];      /* w:rFonts (ascii/hAnsi/cs) dello stile, "" se assente */
 } wml_style;
 
 typedef struct wml_styles {
@@ -31,6 +32,7 @@ typedef struct wml_styles {
     int        count;
     int        def_idx;    /* stile predefinito (w:default="1"), -1 se nessuno */
     char       doc_jc[16]; /* w:jc di w:docDefaults/w:pPrDefault/w:pPr, "" se assente */
+    char       doc_font[64]; /* font predefinito effettivo, "" se assente */
 } wml_styles;
 
 /* Parse word/styles.xml (opzionale). Returns 1 on success. */

@@ -70,6 +70,7 @@ void wml_free_styles(wml_styles *st)
     st->count = 0;
     st->def_idx = -1;
     st->doc_jc[0] = 0;
+    st->doc_font[0] = 0;
 }
 
 /* Legge word/styles.xml e tiene solo cio' che serve per l'allineamento:
@@ -81,6 +82,8 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
     xtok t;
     int in_doc = 0, in_pprd = 0, in_ppr = 0;
     int in_style = 0, style_ppr = 0, idx = -1;
+    int in_rpr = 0, rpr_style = 0;
+    char docdefault_font[64] = "";
 
     if (!st)
         return 0;
@@ -88,6 +91,7 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
     st->count = 0;
     st->def_idx = -1;
     st->doc_jc[0] = 0;
+    st->doc_font[0] = 0;
 
     xs_init(&s, xml, len);
     while (xs_next(&s, &t)) {
@@ -112,6 +116,27 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                 if (!xattr(t.attrs, t.attrs_len, "w:val", v, sizeof(v)))
                     strcpy(v, "left"); /* val predefinito di ST_Jc */
                 snprintf(st->doc_jc, sizeof(st->doc_jc), "%s", v);
+                continue;
+            }
+            if ((in_doc || in_style) && xname_is_w(&t, "rPr")) {
+                if (!t.self_closing) {
+                    in_rpr = 1;
+                    rpr_style = in_style;
+                }
+                continue;
+            }
+            if (in_rpr && xname_is_w(&t, "rFonts")) {
+                char v[64];
+                if (!xattr(t.attrs, t.attrs_len, "w:ascii", v, sizeof(v)) &&
+                    !xattr(t.attrs, t.attrs_len, "w:hAnsi", v, sizeof(v)) &&
+                    !xattr(t.attrs, t.attrs_len, "w:cs", v, sizeof(v)))
+                    v[0] = 0;
+                if (v[0]) {
+                    if (rpr_style && idx >= 0)
+                        snprintf(st->items[idx].font, sizeof(st->items[idx].font), "%s", v);
+                    else if (!rpr_style)
+                        snprintf(docdefault_font, sizeof(docdefault_font), "%s", v);
+                }
                 continue;
             }
             if (xname_is_w(&t, "style")) {
@@ -171,12 +196,39 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
         } else if (xname_is_w(&t, "pPr")) {
             if (in_ppr) in_ppr = 0;
             if (style_ppr) style_ppr = 0;
+        } else if (xname_is_w(&t, "rPr")) {
+            in_rpr = 0;
         } else if (xname_is_w(&t, "style")) {
             in_style = 0;
             style_ppr = 0;
+            in_rpr = 0;
             idx = -1;
         }
     }
+
+    /* Font predefinito effettivo: stile predefinito (o Normal), seguendo la
+     * catena w:basedOn; in mancanza, il font di w:docDefaults. */
+    {
+        int best = st->def_idx, depth;
+        if (best < 0) {
+            int i;
+            for (i = 0; i < st->count; i++)
+                if (strcmp(st->items[i].id, "Normal") == 0) { best = i; break; }
+        }
+        for (depth = 0; best >= 0 && depth < 8 && !st->doc_font[0]; depth++) {
+            int i, next = -1;
+            if (st->items[best].font[0]) {
+                snprintf(st->doc_font, sizeof(st->doc_font), "%s", st->items[best].font);
+                break;
+            }
+            for (i = 0; i < st->count; i++)
+                if (strcmp(st->items[i].id, st->items[best].based_on) == 0) { next = i; break; }
+            best = next;
+        }
+    }
+    if (!st->doc_font[0] && docdefault_font[0])
+        snprintf(st->doc_font, sizeof(st->doc_font), "%s", docdefault_font);
+
     return 1;
 }
 

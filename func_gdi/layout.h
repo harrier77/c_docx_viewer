@@ -20,7 +20,7 @@
 #define PAGE_SHADOW_OFF     4
 
 /* Padding: valori legati tra loro, non cambiare uno senza gli altri. (validi per giustificazione 190, 18,6)*/
-#define LAYOUT_PADDING_X         190
+#define LAYOUT_PADDING_X         143
 #define LAYOUT_VISUAL_PADDING_X   1
 #define LAYOUT_VISUAL_MARGIN_Y     6
 /* Padding superiore valido SOLO per la finestra modale di anteprima. */

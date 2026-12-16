@@ -184,7 +184,16 @@ namespace litedocx
             if(p.space_after >= 0)   { char b[32]; std::snprintf(b, sizeof(b), "margin-bottom:%dpx;", twip_to_px(p.space_after)); css += b; }
             if(p.line > 0) {
                 if(p.line_rule.empty() || p.line_rule == "auto") {
-                    char b[64]; std::snprintf(b, sizeof(b), "line-height:%.3f;", p.line / 240.0 * 1.0f) ; css += b;
+                    /* w:line in auto e' un multiplo dell'interlinea singola
+                     * (240 = singola). In CSS il valore numerico moltiplica il
+                     * font-size, non l'altezza naturale della riga: 'normal'
+                     * corrisponde alla singola, mentre per i multipli si usa
+                     * l'approssimazione normal ~= 1.15 * font-size. */
+                    if(p.line == 240) {
+                        css += "line-height:normal;";
+                    } else {
+                        char b[64]; std::snprintf(b, sizeof(b), "line-height:%.3f;", p.line / 240.0 * 1.15) ; css += b;
+                    }
                 } else {
                     char b[32]; std::snprintf(b, sizeof(b), "line-height:%dpx;", twip_to_px(p.line) * 1.0f); css += b;
                 }

@@ -91,6 +91,36 @@ static int twips_to_px(int tw)
     return (tw + 7) / 15;   /* 1440 twips = 1 pollice = 96 px */
 }
 
+/* Estrae il font latino da <a:minorFont> (o majorFont) di theme1.xml. */
+static void theme_latin_font(const char *xml, const char *which,
+                             char *out, size_t cap)
+{
+    const char *p, *end, *latin, *t;
+
+    out[0] = 0;
+    if (!xml || !which)
+        return;
+    p = strstr(xml, which);
+    if (!p)
+        return;
+    end = strstr(p + 1, "</a:");
+    latin = strstr(p, "<a:latin");
+    if (!latin || (end && latin > end))
+        return;
+    t = strstr(latin, "typeface=\"");
+    if (!t || (end && t > end))
+        return;
+    t += 10;
+    {
+        size_t n = 0;
+        while (t[n] && t[n] != '"' && n + 1 < cap) {
+            out[n] = t[n];
+            n++;
+        }
+        out[n] = 0;
+    }
+}
+
 int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
                      docx_html *out)
 {
@@ -104,6 +134,7 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
     htmlbuf hb;
     int ok = 0, full, font_px, paragraphs = 0;
     const char *title;
+    char body_font[64];
 
     if (!out)
         return 0;
@@ -115,6 +146,7 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
     styles.count = 0;
     styles.def_idx = -1;
     styles.doc_jc[0] = 0;
+    styles.doc_font[0] = 0;
     hb_init(&hb);
 
     full = o->full_document ? 1 : 0;
@@ -144,6 +176,23 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
         free(styles_xml);
     }
 
+    /* Font del corpo: quello predefinito del DOCX, poi il tema, poi Aptos. */
+    body_font[0] = 0;
+    if (styles.doc_font[0]) {
+        snprintf(body_font, sizeof(body_font), "%s", styles.doc_font);
+    } else {
+        char *theme_xml = NULL;
+        size_t theme_len = 0;
+        if (zip_read(&z, "word/theme/theme1.xml", &theme_xml, &theme_len) && theme_xml) {
+            theme_latin_font(theme_xml, "<a:minorFont", body_font, sizeof(body_font));
+            if (!body_font[0])
+                theme_latin_font(theme_xml, "<a:majorFont", body_font, sizeof(body_font));
+        }
+        free(theme_xml);
+    }
+    if (!body_font[0])
+        snprintf(body_font, sizeof(body_font), "Aptos");
+
     if (full) {
         wml_page page;
 
@@ -160,7 +209,7 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
         hb_puts(&hb, "<title>");
         hb_escape(&hb, title, strlen(title));
         hb_puts(&hb, "</title><style>\n");
-        hb_puts(&hb, docx_default_css(font_px));
+        hb_puts(&hb, docx_default_css(font_px, body_font));
         hb_puts(&hb, docx_page_css(twips_to_px(page.width), twips_to_px(page.height),
                                   twips_to_px(page.top), twips_to_px(page.right),
                                   twips_to_px(page.bottom), twips_to_px(page.left)));
