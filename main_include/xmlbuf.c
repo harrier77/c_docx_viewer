@@ -14,6 +14,10 @@ static size_t put_utf8(char *out, size_t cap, unsigned cp)
 {
     size_t n = 0;
 
+    /* I surrogati non sono valori scalari UTF-8 validi: mai emettere CESU-8. */
+    if (cp >= 0xD800 && cp <= 0xDFFF)
+        cp = 0xFFFD;
+
     if (cp < 0x80) {
         if (n < cap) out[n] = (char)cp;
         n++;
@@ -39,6 +43,8 @@ static size_t put_utf8(char *out, size_t cap, unsigned cp)
         if (n < cap) out[n] = (char)(0x80 | (cp & 0x3F));
         n++;
     }
+    if (n < cap)
+        out[n] = 0;
     return n;
 }
 

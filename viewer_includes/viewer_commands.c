@@ -63,5 +63,15 @@ static void viewer_on_command(HWND hwnd, WPARAM wp)
         }
         if (g_path[0]) save_docx_file(g_path);
         return;
+    case 105:
+        if (!can_switch_document())
+        {
+            MessageBoxA(hwnd,
+                        "Attendere il completamento dell'operazione sul paragrafo.",
+                        "d2dview", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (g_path[0]) export_html_file(g_path);
+        return;
     }
 }

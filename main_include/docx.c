@@ -84,6 +84,13 @@ static int read_file(const char *path, char **out, size_t *out_len)
     return 1;
 }
 
+static int twips_to_px(int tw)
+{
+    if (tw <= 0)
+        return 0;
+    return (tw + 7) / 15;   /* 1440 twips = 1 pollice = 96 px */
+}
+
 int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
                      docx_html *out)
 {
@@ -138,11 +145,25 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
     }
 
     if (full) {
+        wml_page page;
+
+        wml_parse_page(xml, xml_len, &page);
+        if (page.width <= 0) page.width = 11906;    /* A4 */
+        if (page.height <= 0) page.height = 16838;
+        if (page.top < 0) page.top = 1440;          /* margini Word */
+        if (page.right < 0) page.right = 1440;
+        if (page.bottom < 0) page.bottom = 1440;
+        if (page.left < 0) page.left = 1440;
+        if (page.gutter > 0) page.left += page.gutter;
+
         hb_puts(&hb, "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">");
         hb_puts(&hb, "<title>");
         hb_escape(&hb, title, strlen(title));
         hb_puts(&hb, "</title><style>\n");
         hb_puts(&hb, docx_default_css(font_px));
+        hb_puts(&hb, docx_page_css(twips_to_px(page.width), twips_to_px(page.height),
+                                  twips_to_px(page.top), twips_to_px(page.right),
+                                  twips_to_px(page.bottom), twips_to_px(page.left)));
         if (o->extra_css && o->extra_css[0]) {
             hb_puts(&hb, "\n");
             hb_puts(&hb, o->extra_css);

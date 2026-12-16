@@ -33,6 +33,7 @@
 #include "text_utf8.h"
 #include "document.h"
 #include "miniz_zip/miniz.h"
+#include "main_include/docx.h"
 
 /* Accesso allo stato di layout (vedi func_gdi/layout.h). */
 #define LAY layout_get()
@@ -677,6 +678,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     AppendMenuA(filemenu, MF_STRING, 100, "&Apri...\tCtrl+O");
     AppendMenuA(filemenu, MF_STRING, 101, "&Ricarica\tF5");
     AppendMenuA(filemenu, MF_STRING, 104, "Salva\tCtrl+S");
+    AppendMenuA(filemenu, MF_STRING, 105, "Esporta &HTML...");
     AppendMenuA(filemenu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(filemenu, MF_STRING, 102, "&Esci");
     AppendMenuA(menu, MF_POPUP, (UINT_PTR)filemenu, "&File");

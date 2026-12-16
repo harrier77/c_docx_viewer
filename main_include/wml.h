@@ -37,6 +37,23 @@ typedef struct wml_styles {
 int  wml_parse_styles(const char *xml, size_t len, wml_styles *st);
 void wml_free_styles(wml_styles *st);
 
+/* ---- geometria di pagina (w:sectPr) ---- */
+
+typedef struct wml_page {
+    int width;      /* w:pgSz w:w in twips, 0 se assente */
+    int height;     /* w:pgSz w:h in twips, 0 se assente */
+    int top;        /* w:pgMar in twips, -1 se assente */
+    int right;
+    int bottom;
+    int left;
+    int gutter;     /* w:gutter in twips */
+} wml_page;
+
+/* Legge la geometria dall'ultimo w:sectPr di word/document.xml.
+ * I campi non presenti restano 0 (dimensioni) o -1 (margini).
+ * Ritorna 1 se e' stato trovato almeno un w:sectPr. */
+int  wml_parse_page(const char *xml, size_t len, wml_page *pg);
+
 /*
  * Convert word/document.xml into HTML and append it to out.
  * rels/styles may be NULL. styles supplies w:jc inheritance for paragraphs

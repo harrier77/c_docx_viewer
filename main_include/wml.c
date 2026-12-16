@@ -115,7 +115,7 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                 continue;
             }
             if (xname_is_w(&t, "style")) {
-                char id[64], dflt[8];
+                char id[64], dflt[8], type[24];
                 idx = -1;
                 if (xattr(t.attrs, t.attrs_len, "w:styleId", id, sizeof(id))) {
                     wml_style *np = (wml_style *)realloc(
@@ -128,7 +128,11 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                     idx = st->count++;
                     memset(&st->items[idx], 0, sizeof(wml_style));
                     snprintf(st->items[idx].id, sizeof(st->items[idx].id), "%s", id);
-                    if (xattr(t.attrs, t.attrs_len, "w:default", dflt, sizeof(dflt)) &&
+                    /* Solo lo stile predefinito di tipo paragrafo: il file
+                     * contiene anche default per carattere, tabella, lista. */
+                    if (xattr(t.attrs, t.attrs_len, "w:type", type, sizeof(type)) &&
+                        strcmp(type, "paragraph") == 0 &&
+                        xattr(t.attrs, t.attrs_len, "w:default", dflt, sizeof(dflt)) &&
                         strcmp(dflt, "1") == 0)
                         st->def_idx = idx;
                 }
@@ -758,6 +762,71 @@ static void handle_tag(wml_ctx *c, const xtok *t)
         c->skip = t->closing ? 0 : 1;
         return;
     }
+}
+
+/* ----------------------- geometria di pagina ----------------------- */
+
+int wml_parse_page(const char *xml, size_t len, wml_page *pg)
+{
+    xscan s;
+    xtok t;
+    wml_page cur;
+    int in_sect = 0, found = 0;
+
+    if (!pg)
+        return 0;
+    memset(pg, 0, sizeof(*pg));
+    pg->top = pg->right = pg->bottom = pg->left = -1;
+
+    memset(&cur, 0, sizeof(cur));
+    cur.top = cur.right = cur.bottom = cur.left = -1;
+
+    xs_init(&s, xml, len);
+    while (xs_next(&s, &t)) {
+        if (t.kind != XT_TAG)
+            continue;
+
+        if (xname_is_w(&t, "sectPr")) {
+            if (!t.closing) {
+                memset(&cur, 0, sizeof(cur));
+                cur.top = cur.right = cur.bottom = cur.left = -1;
+                in_sect = 1;
+                if (t.self_closing) {
+                    *pg = cur;
+                    found = 1;
+                    in_sect = 0;
+                }
+            } else if (in_sect) {
+                *pg = cur;
+                found = 1;
+                in_sect = 0;
+            }
+            continue;
+        }
+        if (!in_sect || t.closing)
+            continue;
+
+        if (xname_is_w(&t, "pgSz")) {
+            char v[24];
+            if (xattr(t.attrs, t.attrs_len, "w:w", v, sizeof(v)))
+                cur.width = atoi(v);
+            if (xattr(t.attrs, t.attrs_len, "w:h", v, sizeof(v)))
+                cur.height = atoi(v);
+        } else if (xname_is_w(&t, "pgMar")) {
+            char v[24];
+            if (xattr(t.attrs, t.attrs_len, "w:top", v, sizeof(v)))
+                cur.top = atoi(v);
+            if (xattr(t.attrs, t.attrs_len, "w:right", v, sizeof(v)))
+                cur.right = atoi(v);
+            if (xattr(t.attrs, t.attrs_len, "w:bottom", v, sizeof(v)))
+                cur.bottom = atoi(v);
+            if (xattr(t.attrs, t.attrs_len, "w:left", v, sizeof(v)))
+                cur.left = atoi(v);
+            if (xattr(t.attrs, t.attrs_len, "w:gutter", v, sizeof(v)))
+                cur.gutter = atoi(v);
+        }
+    }
+    return found;
 }
 
 int wml_to_html(const char *xml, size_t len, const wml_rels *rels,
