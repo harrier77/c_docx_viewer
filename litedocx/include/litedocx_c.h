@@ -115,6 +115,55 @@ void* ld_open_memory(const void* data, size_t size, const ld_callbacks* cb, int 
 /* Layout for max_width; returns the natural width. */
 int ld_render(void* doc, int max_width);
 
+/* ------------------------------------------------------------------------- */
+/* Incremental block relayout (Fase 3 - prototipo di misura)                 */
+/* ------------------------------------------------------------------------- */
+
+/* Dipendenze di impaginazione propagate da un blocco.
+ * Specchia BlockDep in func_gdi/layout_cache.h. */
+typedef enum ld_block_dep
+{
+    LD_BLOCK_DEP_NONE       = 0,
+    LD_BLOCK_DEP_CONTENT    = 1u << 0, /* testo/stile del blocco modificato */
+    LD_BLOCK_DEP_WIDTH      = 1u << 1, /* larghezza disponibile cambiata */
+    LD_BLOCK_DEP_TABLE      = 1u << 2, /* dentro/fuori tabella */
+    LD_BLOCK_DEP_FLOAT      = 1u << 3, /* float/immagini nel flusso */
+    LD_BLOCK_DEP_PAGE_BREAK = 1u << 4, /* break-before/after, keep-with-next */
+    LD_BLOCK_DEP_LIST       = 1u << 5, /* numerazione/marcatori */
+} ld_block_dep;
+
+/* Esito di ld_relayout_block().
+ * - simple:   1 = paragrafo semplice (nessuna dipendenza strutturale).
+ * - ok:       1 = misura locale attendibile E delta == 0: il blocco non si
+ *             sposta e nulla dopo di lui deve essere ricalcolato.
+ * - fallback: 1 = il chiamante DEVE eseguire il render completo.
+ * Nella Fase 3 il fallback e' obbligatorio comunque: il documento
+ * principale dopo un edit non e' ancora layoutato, quindi ok e' solo un
+ * dato di misura (confronto full vs locale), non un'autorizzazione a
+ * saltare ld_render(). */
+typedef struct ld_block_layout
+{
+    int      para_index;
+    int      simple;
+    int      ok;
+    int      fallback;
+    unsigned deps;                        /* ld_block_dep */
+    int      old_x, old_y, old_w, old_h;   /* geometria vecchia (cache/placement) */
+    int      new_x, new_y, new_w, new_h;   /* misura locale nel mini-documento */
+    int      delta;                       /* new_h - old_h */
+    int      page_first, page_last;        /* -1 = sconosciute (prototipo) */
+    int      local_us;                    /* durata della misura locale */
+} ld_block_layout;
+
+/* Prototipo Fase 3: misura localmente il paragrafo para_index costruendo un
+ * mini-documento dal suo OOXML, con gli stessi stili e la stessa larghezza.
+ * old_h e' l'altezza del blocco nella cache del viewer (0 se ignota).
+ * Non modifica il documento principale: nessun layout parziale e' ancora
+ * applicato all'albero. Ritorna 1 se la misura e' stata eseguita (anche
+ * quando out->fallback == 1), 0 su parametri non validi. */
+int ld_relayout_block(void* doc, int para_index, int max_width, int old_h,
+                      ld_block_layout* out);
+
 /* Set visual padding (margins) for paint. The layout box (width = max_width) will be centered
  * inside the visual box (width = max_width + 2 * visual_padding_x). */
 void ld_set_visual_padding(void* doc, int visual_padding_x, int visual_padding_y);
@@ -224,7 +273,7 @@ typedef enum ld_layout_alignment
 typedef struct ld_layout_cache_ops
 {
     /* Called when a new paragraph/block starts.
-     * id: unique identifier for this paragraph (element pointer)
+     * id: paragraph index (data-ld-paragraph-index)
      * x,y,w,h: bounding box in document coordinates
      * alignment: text alignment
      * line_spacing: inter-line spacing in px
@@ -299,6 +348,24 @@ typedef struct ld_layout_cache_ops
  * Call before ld_extract_layout(). Pass NULL to disable.
  */
 void ld_set_layout_cache_callbacks(void* doc, const ld_layout_cache_ops* ops, void* user);
+
+/* Fase 4: come ld_relayout_block(), ma durante la misura esegue anche la
+ * draw pass di estrazione sul mini-documento consegnando paragrafi e run ai
+ * callback 'ops' (user = cache temporanea del chiamante). Il blocco cosi'
+ * catturato e' pronto per essere spliced nella cache reale. Ritorna 1 se la
+ * misura e' stata eseguita. */
+int ld_relayout_block_capture(void* doc, int para_index, int max_width, int old_h,
+                              ld_block_layout* out, const ld_layout_cache_ops* ops, void* user);
+
+/* Fase 4 (strada 2): rilayout del solo paragrafo dentro l'albero reale, senza
+ * ricostruire il documento ne' rilanciare il layout completo. Riesegue il
+ * layout del render item del paragrafo con lo stesso containing block del
+ * layout precedente, poi trasla i fratelli successivi del delta e propaga il
+ * delta agli antenati (le posizioni in litehtml sono relative al genitore).
+ * Riempie out->old_h/new_h/delta (altezze di flusso). Ritorna 1 se il rilayout
+ * e' stato applicato, 0 su gate conservativi falliti: il chiamante DEVE allora
+ * ricadere sul render completo. */
+int ld_relayout_paragraph_tree(void* doc, int para_index, int max_width, ld_block_layout* out);
 
 /* Extract layout by performing a draw pass with the registered callbacks.
  * Must be called after ld_render() has completed layout.

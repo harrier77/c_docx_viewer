@@ -173,14 +173,16 @@ static int preview_last_line_center_y(void)
         {
             int bottom;
 
+            int run_y = layout_run_abs_y(para, run);
+
             if (!run->text || !run->text[0] || run->h <= 0)
                 continue;
-            bottom = run->y + run->h;
+            bottom = run_y + run->h;
             if (!found || bottom > last_bottom)
             {
                 found = 1;
                 last_bottom = bottom;
-                line_top = run->y;
+                line_top = run_y;
                 line_h = run->h;
             }
         }
@@ -403,9 +405,10 @@ static void preview_caret_update_pos(void)
     g_preview.caret_rc.right = g_preview.caret_rc.left + 1;
 }
 
-static void preview_caret_set_from_run(const TextRun *run, int offset)
+static void preview_caret_set_from_run(const LayoutParagraph *para,
+                                       const TextRun *run, int offset)
 {
-    int base, local;
+    int base, local, run_y;
 
     if (!run)
         return;
@@ -415,12 +418,16 @@ static void preview_caret_set_from_run(const TextRun *run, int offset)
     if (local < 0)
         local = 0;
 
+    /* TextRun::y e' relativa al paragrafo; il caret lavora in coordinate
+     * assolute come il resto dell'anteprima. */
+    run_y = layout_run_abs_y(para, run);
     g_preview.caret_run = *run;
+    g_preview.caret_run.y = run_y;
     g_preview.caret_rc.left = run->x +
         caret_prefix_width(run, local, run->text ? run->text : "");
-    g_preview.caret_rc.top = run->y;
+    g_preview.caret_rc.top = run_y;
     g_preview.caret_rc.right = g_preview.caret_rc.left + 1;
-    g_preview.caret_rc.bottom = run->y + (run->h > 0 ? run->h : 20);
+    g_preview.caret_rc.bottom = run_y + (run->h > 0 ? run->h : 20);
 }
 
 /* Dopo un re-render del buffer la cache e i run sono nuovi: ri-ancora il
@@ -473,7 +480,7 @@ static void preview_reanchor_caret(void)
 
     if (best)
     {
-        preview_caret_set_from_run(best, g_preview.caret_offset);
+        preview_caret_set_from_run(para, best, g_preview.caret_offset);
         g_preview.caret_run.text = best->text;
     }
     else
@@ -774,7 +781,7 @@ static void preview_caret_hit_test(int client_x, int client_y)
 
         g_preview.caret_active = 1;
         g_preview.caret_offset = offset;
-        preview_caret_set_from_run(&mapped, offset);
+        preview_caret_set_from_run(para, &mapped, offset);
         /* mapped.text punta a un buffer locale: il caret conserva solo le
          * metriche del run, non il puntatore (tornato poi a quello in cache). */
         g_preview.caret_run.text = run->text;

@@ -237,10 +237,15 @@ static void handle_edit_applied(EditResult *r)
             preview_apply_finished(r->ok, r->error);
             DLOG("[EDIT_HANDLER][PREVIEW] apply ok para=%d, relayout + chiusura modale\n",
                     r->para_index);
+            relayout_capture_old_geometry(r->para_index);
             ld_clear_page_cache(g_doc);
             if (g_layout_cache)
             {
-                layout_cache_invalidate(g_layout_cache);
+                /* Fase 4b: con lo splice attivo la cache resta valida (serve
+                 * al blocco catturato); se il rilayout locale fallisce il
+                 * worker la invalida comunque prima del render completo. */
+                if (!incr_splice_enabled())
+                    layout_cache_invalidate(g_layout_cache);
                 ld_set_layout_cache_callbacks(g_doc, &g_cache_ops, g_layout_cache);
             }
             g_layout_epoch++;
@@ -299,9 +304,14 @@ static void handle_edit_applied(EditResult *r)
          * ricalcola page_count e g_last_rendered_page dai valori reali dopo il
          * render. g_layout_complete resta 1, cosi' hit-test e scroll non
          * ripartono dall'inizio durante il rilayout. */
+        relayout_capture_old_geometry(r->para_index);
         if (g_layout_cache)
         {
-            layout_cache_invalidate(g_layout_cache);
+            /* Fase 4b: con lo splice attivo la cache resta valida finche' il
+             * worker non ha deciso: locale (splice sul thread UI) o fallback
+             * (render completo + estrazione, che la invalida). */
+            if (!incr_splice_enabled())
+                layout_cache_invalidate(g_layout_cache);
             /* Re-register layout cache callbacks on the new document */
             DLOG("[EDIT] Re-registering layout cache callbacks\n");
             ld_set_layout_cache_callbacks(g_doc, &g_cache_ops, g_layout_cache);
@@ -329,6 +339,79 @@ static void handle_edit_applied(EditResult *r)
     free(r);
 }
 
+/* Fase 4b: commit del rilayout locale sul thread UI (unico proprietario
+ * della cache). Sostituisce il blocco editato, trasla i successivi e
+ * aggiorna altezza documento/scrollbar; la coda di finish_render_tail
+ * gestisce pending e invalidazione mirata. */
+static void handle_relayout_local(LocalRelayout *lr)
+{
+    int idx = -1;
+    int union_delta = 0;
+#if REL_MEASURE_LOGS
+    /* Invariante di deriva: ld_height(doc) e cache->total_height crescono
+     * dello stesso delta a ogni splice, quindi la loro differenza (padding
+     * e margini di pagina, costante per documento) non deve cambiare. */
+    static int inv_base = 0;
+    static int inv_have_base = 0;
+#endif
+
+    if (!lr)
+        return;
+    g_render_busy = 0;
+    g_render_doc = NULL;
+    if (!g_shutdown && g_layout_cache && g_layout_cache->valid)
+        idx = layout_cache_find_block_index(g_layout_cache, lr->para_index);
+    if (!g_shutdown && idx >= 0 &&
+        layout_cache_splice_block(g_layout_cache, idx, lr->block, &union_delta))
+    {
+        lr->block = NULL;
+        layout_cache_shift_after(g_layout_cache, idx, lr->flow_delta);
+        g_doc_h += lr->flow_delta;
+        if (g_doc_h < 0)
+            g_doc_h = 0;
+        g_doc_content_w = g_layout_cache->layout_width;
+        RLOG("[REL_SPLICE] para=%d idx=%d union=%d flow=%d doc_h=%d total=%d\n",
+             lr->para_index, idx, union_delta, lr->flow_delta, g_doc_h,
+             g_layout_cache->total_height);
+#if REL_MEASURE_LOGS
+        if (g_doc)
+        {
+            int ld_h = ld_height(g_doc);
+            int offset = ld_h - g_layout_cache->total_height;
+            if (!inv_have_base)
+            {
+                inv_base = offset;
+                inv_have_base = 1;
+            }
+            RLOG("[REL_INV] para=%d ld_h=%d total=%d offset=%d base=%d match=%d\n",
+                 lr->para_index, ld_h, g_layout_cache->total_height,
+                 offset, inv_base, offset == inv_base);
+        }
+#endif
+        caret_reanchor_after_render();
+        /* Se un edit successivo ha gia' sovrascritto lo snapshot, il
+         * mirato non e' affidabile: si invalida tutto (il job pendente
+         * del paragrafo nuovo ricostruira' comunque la sua area). */
+        if (g_relayout_dirty_para != lr->para_index)
+            relayout_forget_old_geometry();
+        finish_render_tail(g_layout_cache->layout_width);
+    }
+    else
+    {
+        RLOG("[REL_SPLICE] para=%d splice non riuscito: invalidazione completa\n",
+             lr->para_index);
+        relayout_forget_old_geometry();
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        /* Se un commit del caret aspettava il re-anchor, senza questa chiamata
+         * resterebbe invisibile per sempre: qui non arrivera' nessun altro
+         * render a risvegliarlo. */
+        caret_reanchor_after_render();
+    }
+    if (lr->block)
+        layout_cache_free_block(lr->block);
+    free(lr);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -348,28 +431,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         viewer_paint(hwnd);
         break;
 
-    /* ---- Click singolo: apre anteprima modale (stesso flusso del doppio
-     * click di prima). Ctrl+Click: apre/chiude il caret inline sul run sotto
-     * il puntatore. ---- */
+    /* ---- Click sinistro: apre/chiude il caret inline sul run sotto il
+     * puntatore. Ctrl+Click: apre l'anteprima modale (stesso flusso del
+     * doppio click di prima). ---- */
     case WM_LBUTTONDOWN: {
         int screen_x = (short)LOWORD(lp);
         int screen_y = (short)HIWORD(lp);
         BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000);
+        CLOG("[CARET] WM_LBUTTONDOWN ctrl=%d screen=(%d,%d) preview=%d caret_active=%d\n",
+             (int)ctrl, screen_x, screen_y,
+             g_preview.hwnd != NULL, g_caret_active);
 
-        if (!ctrl) {
-            /* Click sulla main (altro paragrafo) con la finestra ancorata
-             * aperta e modifiche in corso: applica il paragrafo in edit,
-             * come Ctrl+S. Il click e' consumato: nessuna riapertura, che
-             * richiederebbe comunque lo stato IDLE, raggiunto solo al
-             * termine asincrono dell'apply (handle_edit_applied). */
-            if (preview_try_apply_on_main_click())
-                return 0;
-            /* Click sulla main con finestra ancorata aperta ma senza
-             * modifiche: equivale a Esc, la finestra si chiude. Anche qui
-             * il click e' consumato, nessuna riapertura immediata. */
-            if (preview_try_escape_on_main_click())
-                return 0;
-            /* Click singolo -> anteprima modale */
+        /* Con la finestra ancorata aperta un click sulla main ha sempre la
+         * precedenza, con o senza Ctrl: applica il paragrafo in edit
+         * (come Ctrl+S) se ci sono modifiche, altrimenti la chiude (come
+         * Esc). Il click e' consumato: nessuna riapertura, che richiede lo
+         * stato IDLE, raggiunto solo al termine asincrono dell'apply
+         * (handle_edit_applied). */
+        if (preview_try_apply_on_main_click())
+            return 0;
+        if (preview_try_escape_on_main_click())
+            return 0;
+
+        if (ctrl) {
+            /* Ctrl+Click -> anteprima modale */
             caret_close();
             if (g_doc && g_doc_state == DOC_STATE_IDLE) {
                 sync_view_scale();
@@ -382,7 +467,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
-        /* Ctrl+Click -> caret inline */
+        /* Click sinistro -> caret inline */
         return viewer_on_lbuttondown(hwnd, lp);
     }
 
@@ -522,6 +607,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_APP_EDIT_APPLIED:
         handle_edit_applied((EditResult *)lp);
+        return 0;
+
+    case WM_APP_RELAYOUT_LOCAL:
+        handle_relayout_local((LocalRelayout *)lp);
         return 0;
 
     case WM_COMMAND:

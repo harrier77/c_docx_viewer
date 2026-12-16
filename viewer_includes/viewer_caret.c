@@ -187,7 +187,12 @@ static int caret_prefix_width(const TextRun *r, int byte_count, const char *text
     return w > 0 ? w : 0;
 }
 
-/* Associa i run del paragrafo agli offset nel testo plain. */
+/* Associa i run del paragrafo agli offset nel testo plain.
+ * I run NON contengono gli spazi: un mapping puramente sequenziale deriva di
+ * un byte per spazio e l'offset del caret finisce dentro la parola sbagliata
+ * (l'edit sovrascriveva caratteri esistenti). Si posiziona quindi ogni run
+ * cercando il suo testo nel plain, poi si estendono i range per coprire i
+ * buchi: ogni offset del testo appartiene a un run. */
 static void caret_map_runs(LayoutParagraph *p, const char *text)
 {
     TextRun *r;
@@ -202,7 +207,7 @@ static void caret_map_runs(LayoutParagraph *p, const char *text)
         {
             int n = (int)strlen(r->text);
             const char *found = NULL;
-            if (cursor <= len) found = strstr(text + cursor, r->text);
+            if (text && cursor <= len) found = strstr(text + cursor, r->text);
             if (found) {
                 r->char_start = (int)(found - text);
                 r->char_end = r->char_start + n;
@@ -214,23 +219,59 @@ static void caret_map_runs(LayoutParagraph *p, const char *text)
             cursor = r->char_end;
         }
     }
+    /* Buchi (spazi) tra un run e il successivo: il range si estende fino
+     * all'inizio del prossimo run; l'ultimo run arriva a fine testo. */
+    for (r = p->runs; r; r = r->next) {
+        TextRun *next = r->next;
+        int end;
+        if (r->char_start < 0 || r->char_end <= r->char_start) continue;
+        while (next && (next->char_start < 0 || next->char_end <= next->char_start))
+            next = next->next;
+        end = next ? next->char_start : len;
+        if (end > r->char_end) r->char_end = end;
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* Posizione del caret                                                 */
 /* ------------------------------------------------------------------ */
 
-static void caret_set_from_run(const TextRun *r, int offset_in_para)
+static void caret_set_from_run(const LayoutParagraph *para, const TextRun *r,
+                               int offset_in_para)
 {
     int base = r->char_start >= 0 ? r->char_start : 0;
     int local = offset_in_para - base;
-    if (local < 0) local = 0;
+    const char *measure_text;
+    int ry;
 
+    if (local < 0) local = 0;
+    /* I run NON contengono gli spazi tra le parole: un offset caduto dopo
+     * uno spazio (appena inserito) veniva clampato alla lunghezza del testo
+     * del run e il caret tornava indietro di una posizione, pur essendo il
+     * testo corretto. Si misura sul testo del paragrafo, come gia' fa
+     * caret_update_pos_from_text; mai su r->text, che dopo uno splice puo'
+     * puntare a memoria liberata. */
+    if (g_caret_text) {
+        int len = (int)strlen(g_caret_text);
+        if (base < 0) base = 0;
+        if (base > len) base = len;
+        if (local > len - base) local = len - base;
+        measure_text = g_caret_text + base;
+    } else {
+        int run_len = r->text ? (int)strlen(r->text) : 0;
+        if (local > run_len) local = run_len;
+        measure_text = r->text ? r->text : "";
+    }
+
+    /* TextRun::y e' relativa al paragrafo: il caret usa coordinate
+     * assolute come il resto del viewer. */
+    ry = layout_run_abs_y(para, r);
     g_caret_run = *r;
-    g_caret_rc.left = r->x + caret_prefix_width(r, local, r->text ? r->text : "");
-    g_caret_rc.top = r->y;
+    g_caret_run.y = ry;
+    g_caret_rc.left = r->x + caret_prefix_width(&g_caret_run, local, measure_text);
+    g_caret_rc.top = ry;
     g_caret_rc.right = g_caret_rc.left + 1;
-    g_caret_rc.bottom = r->y + (r->h > 0 ? r->h : 20);
+    g_caret_rc.bottom = ry + (r->h > 0 ? r->h : 20);
 }
 
 static void caret_update_pos_from_text(void)
@@ -243,6 +284,9 @@ static void caret_update_pos_from_text(void)
     if (base < 0) base = 0;
     if (base > len) base = len;
     if (local < 0) local = 0;
+    /* Non leggere g_caret_run.text: la copia del run puo' puntare a testo
+     * liberato da uno splice. Il limite sicuro e' il testo del paragrafo. */
+    if (local > len - base) local = len - base;
 
     /* caret_prefix_width misura il prefisso [0,local) della stringa passata.
      * Passare il paragrafo intero misurava i primi 'local' byte del
@@ -259,7 +303,9 @@ static void caret_schedule_commit(void)
     if (!g_hwnd) return;
     if (g_caret_timer) KillTimer(g_hwnd, LD_CARET_TIMER_ID);
     g_caret_timer = 1;
-    SetTimer(g_hwnd, LD_CARET_TIMER_ID, LD_CARET_DEBOUNCE_MS, NULL);
+    SetTimer(g_hwnd, LD_CARET_TIMER_ID,
+             incr_splice_enabled() ? LD_CARET_DEBOUNCE_INCR_MS : LD_CARET_DEBOUNCE_MS,
+             NULL);
 }
 
 int caret_begin_from_point(int doc_x, int doc_y)
@@ -269,22 +315,39 @@ int caret_begin_from_point(int doc_x, int doc_y)
     char *text;
     int run_off, offset;
 
-    DLOG("[CARET] begin doc=(%d,%d) cache=%p valid=%d state=%d busy=%d load=%d\n",
+    CLOG("[CARET] begin doc=(%d,%d) cache=%p valid=%d state=%d busy=%d load=%d\n",
             doc_x, doc_y, (void*)g_layout_cache,
             g_layout_cache ? g_layout_cache->valid : -1,
             g_doc_state, g_render_busy, g_load_active);
-    if (!g_doc || !g_layout_cache || !g_layout_cache->valid)
+    if (!g_doc || !g_layout_cache || !g_layout_cache->valid) {
+        CLOG("[CARET] FAIL: no doc/layout cache (doc=%p cache=%p valid=%d)\n",
+             (void*)g_doc, (void*)g_layout_cache,
+             g_layout_cache ? g_layout_cache->valid : -1);
         return 0;
-    if (g_doc_state != DOC_STATE_IDLE || g_render_busy || g_load_active)
+    }
+    if (g_doc_state != DOC_STATE_IDLE || g_render_busy || g_load_active) {
+        CLOG("[CARET] FAIL: not idle (state=%d render_busy=%d load_active=%d)\n",
+             g_doc_state, g_render_busy, g_load_active);
         return 0;
+    }
 
     run = layout_cache_find_run_at(g_layout_cache, doc_x, doc_y, &para);
-    DLOG("[CARET] find_run_at -> run=%p para=%p\n", (void*)run, (void*)para);
-    if (!run || !para || !run->text || !run->text[0])
+    CLOG("[CARET] find_run_at -> run=%p para=%p\n", (void*)run, (void*)para);
+    if (!run || !para) {
+        CLOG("[CARET] FAIL: no run at doc=(%d,%d)\n", doc_x, doc_y);
         return 0;
+    }
+    if (!run->text || !run->text[0]) {
+        CLOG("[CARET] FAIL: run text empty (run=%p text=%p)\n",
+             (void*)run, (void*)run->text);
+        return 0;
+    }
 
     text = ld_paragraph_get_text(g_doc, para->id);
-    if (!text) return 0;
+    if (!text) {
+        CLOG("[CARET] FAIL: ld_paragraph_get_text id=%d\n", para->id);
+        return 0;
+    }
 
     caret_map_runs((LayoutParagraph *)para, text);
     caret_close();
@@ -292,6 +355,8 @@ int caret_begin_from_point(int doc_x, int doc_y)
     g_caret_text = _strdup(text);
     g_caret_original = _strdup(text);
     if (!g_caret_text || !g_caret_original) {
+        CLOG("[CARET] FAIL: _strdup (text=%p original=%p)\n",
+             (void*)g_caret_text, (void*)g_caret_original);
         caret_close();
         ld_free_string(text);
         return 0;
@@ -301,7 +366,7 @@ int caret_begin_from_point(int doc_x, int doc_y)
     g_caret_gen = g_layout_cache->generation;
     run_off = caret_offset_in_run(run, doc_x);
     offset = run->char_start >= 0 ? run->char_start + run_off : 0;
-    DLOG("[CARET] map run='%.20s' char_start=%d char_end=%d run_off=%d run_x=%d doc_x=%d\n",
+    CLOG("[CARET] map run='%.20s' char_start=%d char_end=%d run_off=%d run_x=%d doc_x=%d\n",
          run->text ? run->text : "", run->char_start, run->char_end,
          run_off, run->x, doc_x);
     /* Se il click e' sul bordo destro o oltre il run, piazza il caret a fine run. */
@@ -321,13 +386,13 @@ int caret_begin_from_point(int doc_x, int doc_y)
     if (offset > (int)strlen(g_caret_text))
         offset = (int)strlen(g_caret_text);
     g_caret_offset = offset;
-    caret_set_from_run(run, offset);
+    caret_set_from_run(para, run, offset);
     g_caret_active = 1;
     g_caret_timer = 0;
     g_caret_reanchor = 0;
 
     ld_free_string(text);
-    DLOG("[CARET] opened para=%d offset=%d run_box=(%d,%d %dx%d) caret_rc=(%ld,%ld)\n",
+    CLOG("[CARET] opened para=%d offset=%d run_box=(%d,%d %dx%d) caret_rc=(%ld,%ld)\n",
             g_caret_para, g_caret_offset,
             g_caret_run.x, g_caret_run.y, g_caret_run.w, g_caret_run.h,
             g_caret_rc.left, g_caret_rc.top);
@@ -344,8 +409,10 @@ void caret_close(void)
     }
     free(g_caret_text);
     free(g_caret_original);
+    free(g_caret_committed);
     g_caret_text = NULL;
     g_caret_original = NULL;
+    g_caret_committed = NULL;
     g_caret_active = 0;
     g_caret_para = -1;
     g_caret_offset = 0;
@@ -414,7 +481,7 @@ static void caret_replace_range(int from, int to, const char *insert)
 void caret_on_char(const char *utf8)
 {
     if (!g_caret_active || !g_caret_text || !utf8 || !utf8[0]) return;
-    DLOG("[CARET] on_char '%s' offset=%d len=%d\n", utf8, g_caret_offset, (int)strlen(g_caret_text));
+    CLOG("[CARET] on_char '%s' offset=%d len=%d\n", utf8, g_caret_offset, (int)strlen(g_caret_text));
     caret_replace_range(g_caret_offset, g_caret_offset, utf8);
     caret_update_pos_from_text();
     caret_schedule_commit();
@@ -513,7 +580,7 @@ void caret_on_key(int vk)
 
 void caret_on_timer(void)
 {
-    DLOG("[CARET] timer fired active=%d timer=%d\n", g_caret_active, g_caret_timer);
+    CLOG("[CARET] timer fired active=%d timer=%d\n", g_caret_active, g_caret_timer);
     if (!g_caret_active || !g_caret_timer) return;
     g_caret_timer = 0;
     if (g_hwnd) KillTimer(g_hwnd, LD_CARET_TIMER_ID);
@@ -533,14 +600,29 @@ void caret_on_timer(void)
         return;
     }
 
-    DLOG("[CARET] commit para=%d len=%d text='%.40s'\n",
+    CLOG("[CARET] commit para=%d len=%d text='%.40s'\n",
             g_caret_para, (int)strlen(g_caret_text), g_caret_text);
     /* Il documento litehtml ha affinita' di thread col worker: la modifica
      * va accodata come job, NON chiamata dal thread UI (crash). */
     g_caret_reanchor = 1;
+    /* Snapshot del testo committato: se durante il job l'utente digita
+     * ancora, g_caret_text cambia e il re-anchor non deve usarlo per
+     * mappare i run del commit precedente (vedi caret_reanchor_after_render). */
+    free(g_caret_committed);
+    g_caret_committed = _strdup(g_caret_text);
     request_caret_apply(g_caret_para, g_caret_text);
     /* Il caret resta "attivo" ma invisibile finche' non arriva il re-anchor. */
     if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
+/* Il buffer è cambiato durante il job? Serve solo ai log di re-anchor:
+ * come variabile locale generava "unused variable" nelle build senza
+ * CARET_DEBUG_LOGS, perché i CLOG spariscono. Come funzione usata negli
+ * argomenti dei CLOG non c'è nulla da dichiarare quando i log sono spenti. */
+static int caret_text_changed(void)
+{
+    return g_caret_committed && g_caret_text &&
+           strcmp(g_caret_text, g_caret_committed) != 0;
 }
 
 void caret_reanchor_after_render(void)
@@ -551,9 +633,13 @@ void caret_reanchor_after_render(void)
     if (!g_caret_reanchor) return;
     /* Se un altro job e' gia' partito (render o apply), la cache puo' essere
      * invalidata mentre la leggiamo: rimanda al prossimo RENDER_DONE. */
-    if (g_render_busy || g_doc_state != DOC_STATE_IDLE) return;
+    if (g_render_busy || g_doc_state != DOC_STATE_IDLE) {
+        CLOG("[CARET] reanchor rinviato busy=%d state=%d\n", g_render_busy, g_doc_state);
+        return;
+    }
     g_caret_reanchor = 0;
     if (!g_caret_active || !g_layout_cache || !g_layout_cache->valid) {
+        CLOG("[CARET] reanchor: cache invalida -> close\n");
         caret_close();
         return;
     }
@@ -563,6 +649,7 @@ void caret_reanchor_after_render(void)
         para = p;
     }
     if (!para) {
+        CLOG("[CARET] reanchor: para=%d non trovato -> close\n", g_caret_para);
         caret_close();
         return;
     }
@@ -573,14 +660,37 @@ void caret_reanchor_after_render(void)
             break;
     }
     if (!r) {
+        /* Offset fuori dai range mappati (es. caret a fine paragrafo oltre
+         * l'ultimo run): non e' un errore e NON si tocca g_caret_offset -
+         * modificarlo spostava il punto di inserimento indietro, e i
+         * caratteri successivi sembravano sovrapporsi a quelli nuovi. Si
+         * disegna solo il caret sul run piu' vicino. */
+        TextRun *best = NULL;
+        for (r = para->runs; r; r = r->next) {
+            if (r->char_start < 0 || r->char_end <= r->char_start) continue;
+            if (!best || r->char_start <= g_caret_offset) best = r;
+        }
+        if (best) {
+            caret_set_from_run(para, best, g_caret_offset);
+            CLOG("[CARET] reanchor: offset %d fuori dai run, disegno sul run piu' vicino (changed=%d)\n",
+                 g_caret_offset, caret_text_changed());
+            if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE);
+            return;
+        }
+        CLOG("[CARET] reanchor: nessun run per offset=%d changed=%d -> close\n",
+             g_caret_offset, caret_text_changed());
         caret_close();
         return;
     }
     g_caret_offset = g_caret_offset < r->char_start ? r->char_start : g_caret_offset;
     if (g_caret_offset > r->char_end) g_caret_offset = r->char_end;
-    caret_set_from_run(r, g_caret_offset);
+    caret_set_from_run(para, r, g_caret_offset);
+    /* Originale = testo dell'ultimo COMMIT, non il buffer attuale: nel frattempo
+     * l'utente puo' aver digitato altri caratteri (non ancora applicati). Con
+     * il buffer come originale il timer successivo li vedeva "gia' committati"
+     * e chiudeva il caret invece di applicarli. */
     free(g_caret_original);
-    g_caret_original = _strdup(g_caret_text);
+    g_caret_original = _strdup(g_caret_committed ? g_caret_committed : g_caret_text);
     g_caret_gen = g_layout_cache->generation;
     if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE);
 }
@@ -595,7 +705,7 @@ void caret_draw(Renderer *r)
     char slice[512];
     int x, y, h;
     int run_start, run_end;
-    int preview_w, clear_w;
+    int clear_w;
     DwFontHandle font;
 
     if (!r || !g_caret_active || g_caret_reanchor || g_render_busy) return;
@@ -619,21 +729,36 @@ void caret_draw(Renderer *r)
     caret_utf8_slice(g_caret_text, run_start, run_end, slice, sizeof(slice));
     if (!slice[0]) return;
 
-    caret_ensure_format(&g_caret_run);
-    if (!g_caret_format) return;
+    /* Area da ridisegnare: esattamente il box del run layoutato, mai oltre.
+     * Il testo digitato e non ancora committato puo' essere piu' largo del run:
+     * cancellando fino alla larghezza dell'anteprima il rettangolo bianco
+     * copriva le prime lettere della parola successiva. L'anteprima viene
+     * clippata a w; i caratteri in eccesso compaiono al commit (80 ms). */
+    clear_w = g_caret_run.w;
+    if (clear_w <= 0)
+        clear_w = caret_prefix_width(&g_caret_run, run_end - run_start, slice);
+    if (clear_w <= 0) return;
+    r->vtbl->FillRect(r, x, y, clear_w, h, RGB(255, 255, 255));
 
-    preview_w = caret_prefix_width(&g_caret_run, run_end - run_start, slice);
-    clear_w = g_caret_run.w > preview_w ? g_caret_run.w : preview_w;
-
-    /* Cancella l'area del run e la ridisegna con lo STESSO renderer
-     * DirectWrite della pagina: niente piu' CreateFontW/DrawTextW, che
-     * posizionavano la baseline con metriche GDI diverse. */
-    r->vtbl->FillRect(r, x, y, clear_w + 4, h, RGB(255, 255, 255));
-
-    ZeroMemory(&font, sizeof(font));
-    font.format = g_caret_format;
-    r->vtbl->DrawText(r, slice, &font, g_caret_run.color,
-                      x, y, clear_w, h);
+    /* Stesso font della pagina quando disponibile: un formato ricreato dalle
+     * sole family/size/bold/italic puo' differire dal font realmente risolto
+     * per il run (fallback, family multipla, decorazioni) e mostrava glifi
+     * mancanti ('?'). */
+    if (g_caret_run.font_handle)
+    {
+        r->vtbl->DrawText(r, slice, g_caret_run.font_handle, g_caret_run.color,
+                          x, y, clear_w, h);
+    }
+    else
+    {
+        caret_ensure_format(&g_caret_run);
+        if (g_caret_format)
+        {
+            ZeroMemory(&font, sizeof(font));
+            font.format = g_caret_format;
+            r->vtbl->DrawText(r, slice, &font, g_caret_run.color, x, y, clear_w, h);
+        }
+    }
 
     /* Barra del caret sopra la preview: il FillRect bianco del run
      * potrebbe averla coperta. */

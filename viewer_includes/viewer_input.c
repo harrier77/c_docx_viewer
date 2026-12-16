@@ -71,9 +71,11 @@ static LRESULT viewer_on_lbuttondown(HWND hwnd, LPARAM lp)
     doc_x = (int)(screen_x * inv_zoom) - rc_content.left;
     doc_y = (int)(screen_y * inv_zoom) - rc_content.top;
 
-    DLOG("[CARET] click screen=(%d,%d) zoom=%.2f content=(%ld,%ld) doc=(%d,%d)\n",
+    CLOG("[CARET] click screen=(%d,%d) zoom=%.2f content=(%ld,%ld) doc=(%d,%d)\n",
             screen_x, screen_y, g_zoom, rc_content.left, rc_content.top, doc_x, doc_y);
-    if (!caret_begin_from_point(doc_x, doc_y))
+    int opened = caret_begin_from_point(doc_x, doc_y);
+    CLOG("[CARET] caret_begin_from_point -> %d\n", opened);
+    if (!opened)
         caret_close();
     (void)hwnd;
     return 0;

@@ -49,6 +49,17 @@ void document_draw_view(void *doc, Renderer *r, const DocView *view, int doc_h,
 void document_draw_view_para(void *doc, Renderer *r, const DocView *view, int doc_h,
                         int render_busy, float clip_scale, int para_index);
 
+/* Variante dirty-rect: come document_draw_view ma la clip del documento e'
+ * ristretta a 'clip_override' (coordinate documento, NULL = intera vista).
+ * Usata da WM_PAINT per ridisegnare solo ps.rcPaint. */
+void document_draw_view_clip(void *doc, Renderer *r, const DocView *view, int doc_h,
+                             int render_busy, float clip_scale,
+                             const RECT *clip_override);
+
+/* Come document_draw_clip ma usa la vista globale corrente. */
+void document_draw_clip(void *doc, Renderer *r, int doc_h, int render_busy,
+                        float clip_scale, const RECT *clip_override);
+
 /* Renderer attivo durante l'ultima ld_draw(). Le callback litedocx lo usano
  * per indirizzare il disegno al renderer della finestra corrente (principale
  * o anteprima) invece del solo g_renderer globale. */

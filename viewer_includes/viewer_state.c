@@ -84,6 +84,10 @@ static HDC     g_last_frame_dc = NULL;
 static HBITMAP g_last_frame_bmp = NULL;
 static int     g_last_frame_w = 0;
 static int     g_last_frame_h = 0;
+/* 1 = durante un apply/render e' stato disegnato un frame incompleto
+ * (pagina bianca senza last frame riusabile). Il prossimo render done
+ * deve invalidare tutto, non solo il paragrafo modificato. */
+static int     g_paint_blanked = 0;
 
 /* Allinea il layout al fattore di scala effettivo di scroll/scroll_x.
  * Il layout resta a zoom 1.0, scroll/scroll_x sono pixel di layout e il
@@ -126,6 +130,7 @@ static int g_cb_init;
 #define WM_APP_RUN_HIT_RESULT   (WM_APP + 5)
 #define WM_APP_PARA_XML_READY   (WM_APP + 6)
 #define WM_APP_EDIT_APPLIED     (WM_APP + 7)
+#define WM_APP_RELAYOUT_LOCAL   (WM_APP + 8)
 
 typedef enum JobKind
 {
@@ -161,6 +166,7 @@ typedef struct Job
     int         doc_x;
     int         doc_y;
     int         para_index;
+    int         old_h;     /* altezza del blocco prima dell'edit (rilayout paragrafo) */
     int         gen;
     int         epoch;
     int         ooxml;
@@ -243,6 +249,7 @@ static int      g_load_content_w;   /* larghezza usata da quella load */
 static int      g_doc_content_w;    /* larghezza del layout corrente */
 static int      g_render_busy;      /* un render e' in corso/in coda */
 static int      g_render_pending_width;   /* larghezza richiesta per resize, -1 = nessuna */
+static int      g_render_pending_para = -1; /* paragraph relayout in attesa, -1 = nessuno */
 static int      g_render_pending_first_page; /* first page per range pending, -1 = none */
 static int      g_render_pending_last_page;  /* last page per range pending, -1 = none */
 static void    *g_render_doc;
@@ -257,6 +264,46 @@ static int      g_layout_complete = 0;       /* layout completo dopo primo full 
 /* Layout Cache (Fase 3) */
 #include "layout_cache.h"
 static LayoutCache *g_layout_cache = NULL;
+
+/* Fase 4b: risultato del rilayout locale. Il blocco e' detached dalla
+ * cache temporanea del worker e viene spliced nella cache reale sul thread
+ * UI (unico proprietario). */
+typedef struct LocalRelayout
+{
+    LayoutParagraph *block;       /* proprietario: thread UI */
+    int              para_index;
+    int              flow_delta;  /* variazione di content_h (altezza di flusso) */
+} LocalRelayout;
+
+/* Fase 4b: splice+skip del render completo.
+ * ATTENZIONE: il paint della finestra principale disegna l'albero litehtml
+ * (document_draw -> ld_draw), e ld_paragraph_set_ooxml ricostruisce l'intero
+ * documento azzerando m_full_layout_done. Saltare ld_render lascia quindi
+ * l'albero non layoutato e la pagina si vede corrotta: il salto resta
+ * sperimentale e richiede DOCXVIEW_INCR=2. Qualsiasi altro valore (o
+ * variabile assente) lascia il percorso Fase 3, con render completo.
+ * DOCXVIEW_INCR_DEFAULT=2 (solo build di debug) rende 2 il valore quando
+ * la variabile non e' impostata; Release lascia 0 e DOCXVIEW_INCR=0/1
+ * forza comunque il percorso vecchio. */
+#ifndef DOCXVIEW_INCR_DEFAULT
+#define DOCXVIEW_INCR_DEFAULT 0
+#endif
+
+static int incr_splice_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+    {
+        const char *env = getenv("DOCXVIEW_INCR");
+        enabled = env ? (env[0] == '2' && env[1] == '\0')
+                      : (DOCXVIEW_INCR_DEFAULT == 2);
+        /* Una riga sola per processo: se manca, vale il default di build. */
+        RLOG("[REL_SPLICE] DOCXVIEW_INCR=%s (default=%d) -> %d (2 = splice+skip)\n",
+             env ? env : "(unset)", DOCXVIEW_INCR_DEFAULT, enabled);
+    }
+    return enabled;
+}
+
 
 /* Editor constants */
 #define LD_PARA_EDIT_CLASS   L"D2DParaEditClass"
@@ -297,6 +344,10 @@ static int       g_editor_class_registered = 0;
  * usa ld_paragraph_replace_text, che prova a preservare i run via OOXML.
  * ------------------------------------------------------------------ */
 #define LD_CARET_DEBOUNCE_MS  300
+/* Con lo splice attivo un commit costa ~5-10 ms invece del render completo:
+ * 80 ms resta sotto la soglia di percezione (~100 ms) e aggrega comunque
+ * raffiche di tasti veloci e il key-repeat. */
+#define LD_CARET_DEBOUNCE_INCR_MS 50
 #define LD_CARET_TIMER_ID     31
 
 static int       g_caret_active = 0;
@@ -307,6 +358,7 @@ static int       g_caret_timer = 0;       /* 1 = commit pendente */
 static int       g_caret_reanchor = 0;    /* ri-ancora dopo il render */
 static char     *g_caret_text = NULL;     /* testoplain modificabile (UTF-8) */
 static char     *g_caret_original = NULL; /* testo originale, per confronto */
+static char     *g_caret_committed = NULL;/* testo dell'ultimo commit in volo */
 static RECT      g_caret_rc = {0};        /* box caret in coordinate documento */
 
 /* Shared function declarations */

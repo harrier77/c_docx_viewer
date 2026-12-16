@@ -27,6 +27,10 @@ namespace litehtml
         margins                                   m_borders;
         position                                  m_pos;
         bool                                      m_skip = false;
+        /* Ultimo containing block ricevuto in render(): permette di
+         * rilanciare il layout del solo sottoalbero con lo stesso contesto
+         * del layout completo (rilayout locale incrementale). */
+        containing_block_context                  m_last_containing_block;
         std::vector<std::shared_ptr<render_item>> m_positioned;
         std::shared_ptr<scroll_view>              m_scroll_view;
 
@@ -93,6 +97,12 @@ namespace litehtml
         position& pos()
         {
             return m_pos;
+        }
+
+        /* Contesto di layout usato l'ultima volta per questo item. */
+        const containing_block_context& last_containing_block() const
+        {
+            return m_last_containing_block;
         }
 
         // Calculates the position of the element in the document

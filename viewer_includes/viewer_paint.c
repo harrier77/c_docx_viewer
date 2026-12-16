@@ -8,8 +8,11 @@
 static void capture_last_frame(int w, int h)
 {
     /* Invariante: durante apply/render il paint puo' mostrare un frame
-     * vuoto/intermedio; non deve mai sovrascrivere l'ultimo frame valido. */
-    if (g_render_busy || g_doc_state == DOC_STATE_APPLYING)
+     * vuoto/intermedio; non deve mai sovrascrivere l'ultimo frame valido.
+     * Senza documento non c'e' nulla di valido da salvare: altrimenti una
+     * finestra ancora vuota (es. primo paint prima del load) diventerebbe
+     * il "last frame" e verrebbe riusata durante il render successivo. */
+    if (!g_doc || g_render_busy || g_doc_state == DOC_STATE_APPLYING)
         return;
 
     HDC screen = GetDC(g_hwnd);
@@ -28,6 +31,7 @@ static void capture_last_frame(int w, int h)
         g_last_frame_h = h;
     }
     BitBlt(g_last_frame_dc, 0, 0, w, h, screen, 0, 0, SRCCOPY);
+    DLOG("[PAINT] last frame captured %dx%d\n", w, h);
     ReleaseDC(g_hwnd, screen);
 }
 
@@ -36,8 +40,39 @@ static void viewer_paint(HWND hwnd)
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);
 
-    DLOG("[PAINT] zoom=%.2f g_render_busy=%d g_doc=%p scroll=%d cw=%d ch=%d\n",
-            g_zoom, g_render_busy, g_doc, LAY->scroll, LAY->cw, LAY->ch);
+    /* Fase 2: WM_PAINT porta gia' il rettangolo sporco. Se il renderer
+     * supporta BeginDrawEx/PresentEx si ridisegna/presenta solo quello. */
+    RECT dirty = ps.rcPaint;
+    RECT rc_client = {0, 0, LAY->cw, LAY->ch};
+    if (IsRectEmpty(&dirty)) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    {
+        RECT clipped;
+        if (IntersectRect(&clipped, &dirty, &rc_client))
+            dirty = clipped;
+        else
+            dirty = rc_client;
+    }
+
+    /* La toolbar e' una child window: il paint del viewer copre solo
+     * l'area sotto di essa. Un dirty che parte dalla toolbar e arriva a
+     * fondo schermo e' quindi un frame completo del documento, anche se
+     * ps.rcPaint non parte da y=0. */
+    int full_paint = (dirty.left <= 0 && dirty.top <= TOOLBAR_HEIGHT &&
+                      dirty.right >= LAY->cw && dirty.bottom >= LAY->ch);
+    int doc_unsafe = g_render_busy || g_doc_state == DOC_STATE_APPLYING;
+    /* Con caret attivo l'overlay puo' uscire dal dirty: per ora si
+     * ridisegna tutto (il caret invalida comunque l'intera finestra). */
+    int partial = !full_paint && !doc_unsafe && !g_caret_active &&
+                  g_renderer && g_renderer->vtbl->BeginDrawEx &&
+                  g_renderer->vtbl->PresentEx;
+    const RECT *dirty_ptr = partial ? &dirty : NULL;
+
+    DLOG("[PAINT] zoom=%.2f g_render_busy=%d g_doc=%p scroll=%d cw=%d ch=%d dirty=(%ld,%ld,%ld,%ld) partial=%d\n",
+            g_zoom, g_render_busy, g_doc, LAY->scroll, LAY->cw, LAY->ch,
+            dirty.left, dirty.top, dirty.right, dirty.bottom, partial);
 
     if (!g_renderer) {
         DLOG("[PAINT] ERROR: g_renderer is NULL!\n");
@@ -46,8 +81,29 @@ static void viewer_paint(HWND hwnd)
         EndPaint(hwnd, &ps);
         return;
     }
+
+    /* UX: finche' il documento non e' di nuovo disegnabile, mostra
+     * l'ultimo frame valido invece della pagina bianca. Il frame e'
+     * riusato solo se la bitmap esiste e le dimensioni corrispondono
+     * a quelle correnti (resize/cambio documento: niente riuso).
+     * Il BitBlt avviene direttamente sulla finestra PRIMA di BeginDraw:
+     * il renderer D2D esegue Clear() in BeginDraw e riversa i comandi
+     * su memdc in EndDraw, quindi un BitBlt fatto nel mezzo verrebbe
+     * sovrascritto e la finestra resterebbe vuota. */
+    if (doc_unsafe && g_last_frame_bmp &&
+        g_last_frame_w == LAY->cw && g_last_frame_h == LAY->ch)
+    {
+        BitBlt(hdc, 0, 0, LAY->cw, LAY->ch, g_last_frame_dc, 0, 0, SRCCOPY);
+        DLOG("[PAINT] doc_unsafe: riuso last frame %dx%d\n", LAY->cw, LAY->ch);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
     DLOG("[PAINT] g_renderer OK, calling BeginDraw...\n");
-    if (!g_renderer->vtbl->BeginDraw(g_renderer, hwnd, LAY->cw, LAY->ch)) {
+    int began = partial
+        ? g_renderer->vtbl->BeginDrawEx(g_renderer, hwnd, LAY->cw, LAY->ch, dirty_ptr)
+        : g_renderer->vtbl->BeginDraw(g_renderer, hwnd, LAY->cw, LAY->ch);
+    if (!began) {
         DLOG("[PAINT] ERROR: BeginDraw failed!\n");
         RECT rc_all = {0, 0, LAY->cw, LAY->ch};
         FillRect(hdc, &rc_all, (HBRUSH)(COLOR_WINDOW + 1));
@@ -56,27 +112,15 @@ static void viewer_paint(HWND hwnd)
     }
     DLOG("[PAINT] BeginDraw OK\n");
 
-    /* Documento non disegnabile in questo paint: il worker lo sta
-     * modificando (render/relayout in corso, g_render_busy) o sta
-     * applicando una modifica (DOC_STATE_APPLYING). In entrambi i casi
-     * ld_draw leggerebbe un albero a meta', quindi si tiene visibile
-     * l'ultimo frame stabile invece della pagina vuota/intermedia. */
-    int doc_unsafe = g_render_busy || g_doc_state == DOC_STATE_APPLYING;
-
     /* UX: finche' il documento non e' di nuovo disegnabile, mostra
-     * l'ultimo frame valido invece della pagina bianca. Il frame e'
-     * riusato solo se la bitmap esiste e le dimensioni corrispondono
-     * a quelle correnti (resize/cambio documento: niente riuso). */
-    if (doc_unsafe && g_last_frame_bmp &&
-        g_last_frame_w == LAY->cw && g_last_frame_h == LAY->ch)
+     * l'ultimo frame valido invece della pagina bianca (vedi sopra). */
+    if (doc_unsafe)
     {
-        HDC target = (HDC)g_renderer->vtbl->GetNativeTarget(g_renderer);
-        if (target)
-            BitBlt(target, 0, 0, LAY->cw, LAY->ch, g_last_frame_dc, 0, 0, SRCCOPY);
-        g_renderer->vtbl->Present(g_renderer, hdc, LAY->cw, LAY->ch);
-        g_renderer->vtbl->ResetTransform(g_renderer);
-        EndPaint(hwnd, &ps);
-        return;
+        /* Nessun frame riusabile: qui sotto verra' disegnata la pagina
+         * bianca. Segnala che la finestra non e' piu' affidabile, cosi'
+         * il prossimo render done invalida tutto invece del solo blocco. */
+        DLOG("[PAINT] doc_unsafe senza last frame riusabile: frame incompleto\n");
+        g_paint_blanked = 1;
     }
 
     /* D2D: zoom == sola trasformazione di scala applicata dal renderer.
@@ -104,10 +148,17 @@ static void viewer_paint(HWND hwnd)
                                        0.0f, 0.0f);
     }
 
-    /* Sfondo scrivania */
+    /* Sfondo scrivania: in un frame parziale solo l'area sporca (il resto
+     * del back buffer resta il frame precedente e non viene presentato). */
     DLOG("[PAINT] FillRect desktop bg\n");
-    g_renderer->vtbl->FillRect(g_renderer, 0, 0, LAY->cw, LAY->ch,
-                               RGB(240, 240, 242));
+    if (partial)
+        g_renderer->vtbl->FillRect(g_renderer, dirty.left, dirty.top,
+                                   dirty.right - dirty.left,
+                                   dirty.bottom - dirty.top,
+                                   RGB(240, 240, 242));
+    else
+        g_renderer->vtbl->FillRect(g_renderer, 0, 0, LAY->cw, LAY->ch,
+                                   RGB(240, 240, 242));
 
     /* Fase 3: la geometria di paint vive in func_gdi/document.c.
      * Se un render e' in corso il documento viene modificato dal worker:
@@ -121,9 +172,27 @@ static void viewer_paint(HWND hwnd)
      * Con doc_unsafe document_draw mostra la pagina bianca: qui si
      * arriva solo se non c'e' un frame salvato riusabile (bitmap assente
      * o dimensioni non corrispondenti), comportamento invariato. */
-    document_draw(g_doc, g_renderer, g_doc_h,
-                  doc_unsafe,
-                  g_zoom > 0.0f ? 1.0f / g_zoom : 1.0f);
+    {
+        RECT doc_clip;
+        const RECT *doc_clip_ptr = NULL;
+        if (partial) {
+            /* ps.rcPaint e' in pixel finestra: il renderer applica lo zoom,
+             * quindi si torna in coordinate documento togliendo l'origine
+             * del contenuto (stessa mappatura di document_draw_view). */
+            double z = g_zoom > 0.0f ? (double)g_zoom : 1.0;
+            RECT content;
+            layout_content_rect(g_doc_h, &content);
+            doc_clip.left = (LONG)(dirty.left / z) - content.left;
+            doc_clip.top = (LONG)(dirty.top / z) - content.top;
+            doc_clip.right = (LONG)(dirty.right / z) + 1 - content.left;
+            doc_clip.bottom = (LONG)(dirty.bottom / z) + 1 - content.top;
+            doc_clip_ptr = &doc_clip;
+        }
+        document_draw_clip(g_doc, g_renderer, g_doc_h,
+                           doc_unsafe,
+                           g_zoom > 0.0f ? 1.0f / g_zoom : 1.0f,
+                           doc_clip_ptr);
+    }
     DLOG("[PAINT] document_draw returned\n");
 
     /* Overlay del caret: disegnato con lo stesso renderer D2D della pagina,
@@ -133,17 +202,21 @@ static void viewer_paint(HWND hwnd)
     caret_draw(g_renderer);
 
     DLOG("[PAINT] calling Present...\n");
-    g_renderer->vtbl->Present(g_renderer, hdc, LAY->cw, LAY->ch);
+    if (partial)
+        g_renderer->vtbl->PresentEx(g_renderer, hdc, LAY->cw, LAY->ch, dirty_ptr);
+    else
+        g_renderer->vtbl->Present(g_renderer, hdc, LAY->cw, LAY->ch);
     DLOG("[PAINT] Present returned\n");
     /* Riporta il renderer a scala 1.0 (la trasformata viene reimpostata
      * a ogni WM_PAINT prima dei draw). */
     g_renderer->vtbl->ResetTransform(g_renderer);
+    if (!doc_unsafe && !partial)
+        g_paint_blanked = 0;
     /* Aggiorna il frame salvato solo con un contenuto stabile: mai con
-     * la pagina vuota/intermedia mostrata mentre doc_unsafe. Alla fine
-     * del render/apply si torna qui con doc_unsafe = 0 e si cattura il
-     * nuovo frame (anche in caso di errore, dove lo stato e' gia'
-     * tornato IDLE/EDITOR prima dell'InvalidateRect). */
-    if (!doc_unsafe)
+     * la pagina vuota/intermedia mostrata mentre doc_unsafe, ne' dopo un
+     * frame incompleto (g_paint_blanked), che potrebbe aver lasciato un
+     * buco nella finestra. */
+    if (!doc_unsafe && !partial && g_doc && !g_paint_blanked)
         capture_last_frame(LAY->cw, LAY->ch);
     EndPaint(hwnd, &ps);
 }

@@ -84,7 +84,8 @@ static D2dRenderer *d2d_of(Renderer *r)
     return (D2dRenderer *)r;
 }
 
-static int d2d_begin_draw(Renderer *r, HWND hwnd, int w, int h)
+static int d2d_begin_draw_ex(Renderer *r, HWND hwnd, int w, int h,
+                             const RECT *dirty)
 {
     D2dRenderer *d = d2d_of(r);
     HDC screen;
@@ -170,14 +171,13 @@ static int d2d_begin_draw(Renderer *r, HWND hwnd, int w, int h)
     ID2D1DCRenderTarget_BeginDraw(d->renderTarget);
     ID2D1DCRenderTarget_SetAntialiasMode(d->renderTarget, D2D1_ANTIALIAS_MODE_ALIASED);
 
-    /* Clear esplicito (come nell'esempio di riferimento funzionante).
-     * Senza Clear, con D2D1_ALPHA_MODE_IGNORE, EndDraw riversa sul DC anche
-     * i pixel mai disegnati (zero = nero): ecco perche' lo schermo appariva
-     * completamente nero. Il colore e' quello dello sfondo scrivania del
-     * viewer: cosi' anche con zoom < 1 (dove il FillRect scalato dello
-     * sfondo non copre tutto il client) non restano zone bianche.
-     * Il Clear ignora la trasformata: va bene anche in zoom. */
-    {
+    /* Clear esplicito solo per il frame completo (come nell'esempio di
+     * riferimento funzionante). Senza Clear, con D2D1_ALPHA_MODE_IGNORE,
+     * EndDraw riversa sul DC anche i pixel mai disegnati (zero = nero).
+     * In un frame parziale il chiamante riempie l'area dirty con lo sfondo
+     * scrivania e poi disegna il documento: non si tocca il resto del back
+     * buffer, che non verra' presentato. */
+    if (!dirty) {
         D2D1_COLOR_F clear_col = {240.0f / 255.0f, 240.0f / 255.0f, 242.0f / 255.0f, 1.0f};
         ID2D1DCRenderTarget_Clear(d->renderTarget, &clear_col);
     }
@@ -191,12 +191,18 @@ static int d2d_begin_draw(Renderer *r, HWND hwnd, int w, int h)
     return 1;
 }
 
+static int d2d_begin_draw(Renderer *r, HWND hwnd, int w, int h)
+{
+    return d2d_begin_draw_ex(r, hwnd, w, h, NULL);
+}
+
 static void d2d_end_draw(Renderer *r)
 {
     (void)r;
 }
 
-static void d2d_present(Renderer *r, HDC target, int w, int h)
+static void d2d_present_ex(Renderer *r, HDC target, int w, int h,
+                           const RECT *dirty)
 {
     D2dRenderer *d = d2d_of(r);
     if (d->renderTarget && d->in_draw) {
@@ -208,8 +214,24 @@ static void d2d_present(Renderer *r, HDC target, int w, int h)
             DLOG("[D2D] EndDraw FAILED hr=0x%08lX\n", (unsigned long)hr);
     }
     if (d->memdc && target && w > 0 && h > 0) {
-        BitBlt(target, 0, 0, w, h, d->memdc, 0, 0, SRCCOPY);
+        if (dirty) {
+            RECT rc = *dirty;
+            if (rc.left < 0) rc.left = 0;
+            if (rc.top < 0) rc.top = 0;
+            if (rc.right > w) rc.right = w;
+            if (rc.bottom > h) rc.bottom = h;
+            if (rc.right > rc.left && rc.bottom > rc.top)
+                BitBlt(target, rc.left, rc.top, rc.right - rc.left,
+                       rc.bottom - rc.top, d->memdc, rc.left, rc.top, SRCCOPY);
+        } else {
+            BitBlt(target, 0, 0, w, h, d->memdc, 0, 0, SRCCOPY);
+        }
     }
+}
+
+static void d2d_present(Renderer *r, HDC target, int w, int h)
+{
+    d2d_present_ex(r, target, w, h, NULL);
 }
 
 static D2D1_COLOR_F color_to_d2d(COLORREF c)
@@ -500,7 +522,9 @@ static const RendererVtbl g_d2d_vtbl = {
     d2d_get_native_target,
     d2d_set_transform,
     d2d_reset_transform,
-    d2d_destroy
+    d2d_destroy,
+    d2d_begin_draw_ex,
+    d2d_present_ex
 };
 
 Renderer *renderer_d2d_create(IDWriteFactory *dw_factory,

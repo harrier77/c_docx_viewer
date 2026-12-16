@@ -14,6 +14,7 @@
 #include <wincodec.h>
 
 #include <litehtml.h>
+#include <render_item.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -814,28 +815,37 @@ namespace
                 int para_id = -1;
                 litehtml::position para_pos;
                 int best_dist = 2000000000;
+                int best_overlap = 0;
                 for (const auto& ep : extract_paras) {
                     const litehtml::position& pp = ep.second;
                     int px = static_cast<int>(pp.x);
                     int py = static_cast<int>(pp.y);
                     int pw = static_cast<int>(pp.width);
                     int ph = static_cast<int>(pp.height);
-                    if (x >= px && x < px + pw &&
-                        y >= py && y < py + ph) {
-                        para_id = ep.first;
-                        para_pos = pp;
-                        break;
-                    }
                     /* Il testo viene disegnato all'altezza della baseline,
                      * che puo' cadere pochi pixel FUORI dal box del
                      * paragrafo (es. prima riga a y=95 con box a y=96).
-                     * Cerca il paragrafo piu' vicino in entrambi i versi:
-                     * il vecchio fallback considerava solo dy > 0 e
+                     * Il vecchio fallback considerava solo dy > 0 e
                      * perdeva tutti i run della prima riga. */
                     int dx = x < px ? px - x : (x > px + pw ? x - (px + pw) : 0);
                     int dy = y < py ? py - y : (y > py + ph ? y - (py + ph) : 0);
                     int dist = dx * dx + dy * dy;
-                    if (dist < best_dist) {
+                    /* Sovrapposizione verticale run/box: un run puo'
+                     * sporgere di 1-2 px sopra il box del paragrafo (box
+                     * della baseline), e il box del paragrafo PRECEDENTE
+                     * che lo tocca per 1 px non deve catturarlo. Prima il
+                     * primo box contenente il punto vinceva subito: il run
+                     * della prima riga del paragrafo N finiva nel
+                     * paragrafo N-1, che restava senza entry in cache e
+                     * quindi non editabile col caret. */
+                    int vtop = y > py ? y : py;
+                    int vbottom = (y + h_px) < (py + ph) ? (y + h_px) : (py + ph);
+                    int overlap = vbottom - vtop;
+                    if (overlap < 0) overlap = 0;
+                    if (overlap > best_overlap ||
+                        (overlap == best_overlap && overlap > 0 && dist < best_dist) ||
+                        (best_overlap == 0 && overlap == 0 && dist < best_dist)) {
+                        best_overlap = overlap;
                         best_dist = dist;
                         para_id = ep.first;
                         para_pos = pp;
@@ -845,6 +855,34 @@ namespace
                     if (para_id != last_para_id) {
                         last_para_id = para_id;
                         last_para_y = y;
+#if REL_MEASURE_LOGS
+                        /* Diagnostica: se per lo stesso id esistono piu' box,
+                         * mostra quale frammento e' stato scelto per il run
+                         * rispetto a quello che ld_paragraph_box usa (primo). */
+                        {
+                            litehtml::position first_pos;
+                            bool have_first = false;
+                            int n = 0;
+                            for (const auto& ep : extract_paras) {
+                                if (ep.first != para_id)
+                                    continue;
+                                ++n;
+                                if (!have_first) {
+                                    first_pos = ep.second;
+                                    have_first = true;
+                                }
+                            }
+                            if (n > 1 && have_first &&
+                                (static_cast<int>(first_pos.y) != static_cast<int>(para_pos.y) ||
+                                 static_cast<int>(first_pos.height) != static_cast<int>(para_pos.height)))
+                                RLOG("[REL_PICK] id=%d n=%d run=(%d,%d %dx%d) first=(%d,%d %dx%d) chosen=(%d,%d %dx%d)\n",
+                                     para_id, n, x, y, w_px, h_px,
+                                     static_cast<int>(first_pos.x), static_cast<int>(first_pos.y),
+                                     static_cast<int>(first_pos.width), static_cast<int>(first_pos.height),
+                                     static_cast<int>(para_pos.x), static_cast<int>(para_pos.y),
+                                     static_cast<int>(para_pos.width), static_cast<int>(para_pos.height));
+                        }
+#endif
                         if (layout_cache_ops->on_paragraph_start) {
                             layout_cache_ops->on_paragraph_start(layout_cache_user,
                                 para_id,
@@ -1418,6 +1456,81 @@ static std::string paragraph_style_id(const std::string& p_xml)
  * Indice nel vettore corrisponde a data-ld-paragraph-index assegnato in DocxBuilder.
  * REGRESSION FIX: senza questo, ld_paragraph_get_ooxml restituiva 0 (vettore vuoto)
  * e l'editor non si apriva ("Paragrafo N senza OOXML"). */
+/* Posizione p inizia davvero con il tag <w:p? Scarta i falsi match
+ * (<w:pPr, <w:pict, <w:pgSz, <w:pStyle, ...). */
+static bool is_wp_open_tag(const std::string& xml, size_t p)
+{
+    if (p + 4 >= xml.size()) return false;
+    char c = xml[p + 4];
+    return c == ' ' || c == '>' || c == '/' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static size_t next_wp_open(const std::string& xml, size_t from)
+{
+    size_t p = from;
+    while (true)
+    {
+        p = xml.find("<w:p", p);
+        if (p == std::string::npos) return p;
+        if (is_wp_open_tag(xml, p)) return p;
+        p += 4;
+    }
+}
+
+/* Span [start, end) dell'n-esimo paragrafo <w:p>. Consapevole dei
+ * self-closing (<w:p .../>) e dei <w:p> annidati (es. textbox dentro un run):
+ * il vecchio find("<w:p") + primo </w:p> faceva slittare tutti gli indici
+ * dopo il primo paragrafo self-closing, disallineando paragraph_ooxml dal
+ * DOM (edit applicati all'OOXML di un altro paragrafo). */
+static bool find_nth_paragraph_span(const std::string& xml, int n,
+                                    size_t* out_start, size_t* out_end)
+{
+    size_t pos = 0;
+    int count = 0;
+    while (true)
+    {
+        size_t start = next_wp_open(xml, pos);
+        if (start == std::string::npos) return false;
+        size_t gt = xml.find('>', start);
+        if (gt == std::string::npos) return false;
+        if (xml[gt - 1] == '/') /* <w:p .../> */
+        {
+            if (count == n) { *out_start = start; *out_end = gt + 1; return true; }
+            pos = gt + 1;
+            count++;
+            if (count > 100000) return false;
+            continue;
+        }
+        size_t scan = gt + 1;
+        int depth = 0;
+        size_t end = std::string::npos;
+        while (scan < xml.size())
+        {
+            size_t open = next_wp_open(xml, scan);
+            size_t close = xml.find("</w:p>", scan);
+            if (open != std::string::npos && (close == std::string::npos || open < close))
+            {
+                size_t ogt = xml.find('>', open);
+                if (ogt == std::string::npos) break;
+                if (xml[ogt - 1] != '/') depth++;
+                scan = ogt + 1;
+            }
+            else if (close != std::string::npos)
+            {
+                if (depth == 0) { end = close + 6; break; }
+                depth--;
+                scan = close + 6;
+            }
+            else break;
+        }
+        if (end == std::string::npos) return false;
+        if (count == n) { *out_start = start; *out_end = end; return true; }
+        pos = end;
+        count++;
+        if (count > 100000) return false;
+    }
+}
+
 static void extract_paragraph_ooxml(litedocx::DocxModel& model)
 {
     model.paragraph_ooxml.clear();
@@ -1426,16 +1539,10 @@ static void extract_paragraph_ooxml(litedocx::DocxModel& model)
     {
         model.paragraph_ooxml.reserve(1024);
     }
-    size_t pos = 0;
-    int count = 0;
-    while (true) {
-        // Find next <w:p ...>
-        size_t start = xml.find("<w:p", pos);
-        if (start == std::string::npos) break;
-        // Find matching </w:p>
-        size_t end = xml.find("</w:p>", start);
-        if (end == std::string::npos) break;
-        end += 6; // include </w:p>
+    for (int count = 0; count <= 1000; count++) /* safety */
+    {
+        size_t start = 0, end = 0;
+        if (!find_nth_paragraph_span(xml, count, &start, &end)) break;
         model.paragraph_ooxml.emplace_back(xml, start, end - start);
 
 #if D2D_DEBUG_LOGS
@@ -1446,10 +1553,6 @@ static void extract_paragraph_ooxml(litedocx::DocxModel& model)
                 count, style.c_str(), litedocx::style_is_heading(style) ? 1 : 0,
                 p_xml.find("<w:pPr") != std::string::npos ? 1 : 0, p_xml.size());
 #endif
-
-        pos = end;
-        count++;
-        if (count > 1000) break; // safety
     }
 }
 
@@ -2112,6 +2215,478 @@ int ld_render_range(void* doc, int page_idx, int viewport_h, int max_width)
     return ld_width(doc);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Fase 3: prototipo di rilayout locale a blocchi                             */
+/* ------------------------------------------------------------------------- */
+namespace
+{
+    /* True se el o un discendente e' fuori dal flusso normale (float,
+     * absolute/fixed): il rilayout locale di un singolo blocco non e' sicuro. */
+    bool block_has_out_of_flow(const litehtml::element::ptr& el)
+    {
+        if(!el)
+            return false;
+        if(el->css().get_float() != litehtml::float_none)
+            return true;
+        const litehtml::element_position pos = el->css().get_position();
+        if(pos == litehtml::element_position_absolute || pos == litehtml::element_position_fixed)
+            return true;
+        for(const auto& child : el->children())
+        {
+            if(block_has_out_of_flow(child))
+                return true;
+        }
+        return false;
+    }
+
+    /* Dipendenze strutturali riconoscibili direttamente nell'OOXML del
+     * paragrafo. Conservativo: qualunque marcatore noto che richiede il
+     * layout completo rende il blocco non semplice. */
+    unsigned block_deps_from_ooxml(const std::string& p_xml, bool* single_paragraph)
+    {
+        unsigned deps = 0;
+        if(p_xml.find("<w:tbl") != std::string::npos)
+            deps |= LD_BLOCK_DEP_TABLE;
+        if(p_xml.find("<w:drawing") != std::string::npos || p_xml.find("<w:pict") != std::string::npos ||
+           p_xml.find("<w:object") != std::string::npos || p_xml.find("<w:txbxContent") != std::string::npos)
+            deps |= LD_BLOCK_DEP_FLOAT;
+        if(p_xml.find("w:type=\"page\"") != std::string::npos ||
+           p_xml.find("<w:pageBreakBefore") != std::string::npos ||
+           p_xml.find("<w:sectPr") != std::string::npos)
+            deps |= LD_BLOCK_DEP_PAGE_BREAK;
+        if(p_xml.find("<w:numPr") != std::string::npos)
+            deps |= LD_BLOCK_DEP_LIST;
+        if(single_paragraph)
+        {
+            const size_t first_end = p_xml.find("</w:p>");
+            *single_paragraph    = first_end != std::string::npos &&
+                                p_xml.find("</w:p>", first_end + 6) == std::string::npos;
+        }
+        return deps;
+    }
+
+    std::string wrap_single_paragraph_xml(const std::string& p_xml)
+    {
+        std::string xml;
+        xml.reserve(p_xml.size() + 256);
+        xml += "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+        xml += "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">";
+        xml += "<w:body>";
+        xml += p_xml;
+        xml += "</w:body></w:document>";
+        return xml;
+    }
+
+    /* Primo elemento con data-ld-paragraph-index == para_index.
+     * DFS con uscita anticipata: evita la select_all O(documento) che
+     * scandisce e colleziona tutti i paragrafi a ogni misura. L'attributo
+     * e' assegnato solo ai <p>, quindi get_attr viene chiamato solo lì. */
+    litehtml::element::ptr find_paragraph_element(const litehtml::element::ptr& root, int para_index)
+    {
+        if(!root)
+            return nullptr;
+        if(root->tag() == litehtml::_p_)
+        {
+            const char* idx_str = root->get_attr("data-ld-paragraph-index");
+            if(idx_str && std::atoi(idx_str) == para_index)
+                return root;
+        }
+        for(const auto& child : root->children())
+        {
+            auto found = find_paragraph_element(child, para_index);
+            if(found)
+                return found;
+        }
+        return nullptr;
+    }
+
+    /* Estrazione del layout di un mini-documento nei callback del chiamante
+     * (Fase 4). Definita accanto a ld_extract_layout, che usa la stessa
+     * tecnica sul documento principale. */
+    void extract_mini_layout(ld_doc* h, const litehtml::document::ptr& mini_doc,
+                             const ld_layout_cache_ops* ops, void* user);
+
+    /* Costruisce e layouta un mini-documento con il solo paragrafo dato,
+     * riusando stili, sezione e container del documento principale.
+     * Ritorna 1 e riempie out_w/out_h con il box del paragrafo misurato.
+     * Con ops != NULL esegue anche la draw pass di estrazione: la cache
+     * del chiamante (user) riceve paragrafi e run del blocco ricalcolato. */
+    int measure_paragraph_height(ld_doc* h, int para_index, int max_width,
+                                 const ld_layout_cache_ops* ops, void* user,
+                                 int* out_w, int* out_h)
+    {
+        if(!h || !h->container || !h->container->model)
+            return 0;
+        litedocx::DocxModel& model = *h->container->model;
+        if(para_index < 0 || para_index >= static_cast<int>(model.paragraph_ooxml.size()))
+            return 0;
+
+        /* Copia leggera: niente media (i paragrafi semplici non hanno
+         * immagini), niente OOXML per-paragrafo (non serve al builder). */
+        litedocx::DocxModel mini;
+#if REL_MEASURE_LOGS
+        LARGE_INTEGER tf, ta, tb;
+        QueryPerformanceFrequency(&tf);
+        auto ms_since = [&](void) -> double {
+            QueryPerformanceCounter(&tb);
+            return (tb.QuadPart - ta.QuadPart) * 1000.0 /
+                   (tf.QuadPart > 0 ? tf.QuadPart : 1);
+        };
+        double copy_ms, build_ms, render_ms, box_ms;
+        QueryPerformanceCounter(&ta);
+#endif
+        mini.styles        = model.styles;
+        mini.numbering     = model.numbering;
+        mini.rels          = model.rels;
+        mini.theme         = model.theme;
+        mini.section       = model.section;
+        mini.styles_xml    = model.styles_xml;
+        mini.numbering_xml = model.numbering_xml;
+        mini.theme_xml     = model.theme_xml;
+        mini.rels_xml      = model.rels_xml;
+        mini.file_name     = model.file_name;
+        mini.document_xml  = wrap_single_paragraph_xml(model.paragraph_ooxml[para_index]);
+#if REL_MEASURE_LOGS
+        copy_ms = ms_since();
+        QueryPerformanceCounter(&ta);
+#endif
+
+        litedocx::DocxBuilder builder(mini, h->container);
+        litehtml::document::ptr mini_doc = builder.build();
+        if(!mini_doc)
+            return 0;
+#if REL_MEASURE_LOGS
+        build_ms = ms_since();
+        QueryPerformanceCounter(&ta);
+#endif
+        mini_doc->render(max_width);
+        if(!mini_doc->root())
+            return 0;
+#if REL_MEASURE_LOGS
+        render_ms = ms_since();
+        QueryPerformanceCounter(&ta);
+#endif
+        auto mini_paras = mini_doc->root()->select_all("[data-ld-paragraph-index]");
+        if(mini_paras.empty())
+            return 0;
+        const litehtml::position p = mini_paras.front()->get_placement();
+#if REL_MEASURE_LOGS
+        box_ms = ms_since();
+        RLOG("[REL_BREAK] para=%d copy=%.2f build=%.2f render=%.2f box=%.2f ms\n",
+             para_index, copy_ms, build_ms, render_ms, box_ms);
+#endif
+        if(out_w)
+            *out_w = static_cast<int>(p.width);
+        if(out_h)
+            *out_h = static_cast<int>(p.height);
+        /* Fase 4: popola la cache del chiamante con il blocco ricalcolato.
+         * Dopo il render, cosi' il draw pass non puo' alterare la misura. */
+        if(ops)
+            extract_mini_layout(h, mini_doc, ops, user);
+        return 1;
+    }
+} // namespace
+
+namespace {
+int relayout_block_impl(ld_doc* h, int para_index, int max_width, int old_h,
+                        const ld_layout_cache_ops* ops, void* user,
+                        ld_block_layout* out)
+{
+    LARGE_INTEGER t0, t1, freq;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+
+    if(!h || !h->doc || !h->container || !h->container->model || !out)
+        return 0;
+
+    std::memset(out, 0, sizeof(*out));
+    out->para_index = para_index;
+    out->page_first = -1;
+    out->page_last  = -1;
+    out->fallback   = 1;
+    out->old_h      = old_h > 0 ? old_h : 0;
+
+    auto finish = [&](int rc) -> int {
+        QueryPerformanceCounter(&t1);
+        out->local_us = static_cast<int>(((t1.QuadPart - t0.QuadPart) * 1000000) /
+                                        (freq.QuadPart > 0 ? freq.QuadPart : 1));
+        return rc;
+    };
+
+    if(max_width <= 0)
+        max_width = h->container->layout_width > 0 ? h->container->layout_width : h->container->viewport_w;
+
+    unsigned deps = 0;
+    bool     simple = true;
+    try
+    {
+#if REL_MEASURE_LOGS
+        LARGE_INTEGER cf, ca, cb;
+        QueryPerformanceFrequency(&cf);
+        QueryPerformanceCounter(&ca);
+#endif
+        litehtml::element::ptr pel;
+        if(h->doc->root())
+            pel = find_paragraph_element(h->doc->root(), para_index);
+        if(!pel)
+        {
+            out->deps = LD_BLOCK_DEP_CONTENT;
+            return finish(1);
+        }
+
+        if(pel->tag() != litehtml::_p_)
+            simple = false;
+        for(auto a = pel->parent(); a; a = a->parent())
+        {
+            if(a->tag() == litehtml::_table_ || a->tag() == litehtml::_td_ || a->tag() == litehtml::_th_ ||
+               a->tag() == litehtml::_tr_)
+            {
+                deps |= LD_BLOCK_DEP_TABLE;
+                simple = false;
+                break;
+            }
+        }
+        if(pel->css().get_display() == litehtml::display_list_item)
+        {
+            deps |= LD_BLOCK_DEP_LIST;
+            simple = false;
+        }
+        if(block_has_out_of_flow(pel))
+        {
+            deps |= LD_BLOCK_DEP_FLOAT;
+            simple = false;
+        }
+        if(!pel->select_all("table").empty())
+        {
+            deps |= LD_BLOCK_DEP_TABLE;
+            simple = false;
+        }
+        if(!pel->select_all("img").empty())
+        {
+            deps |= LD_BLOCK_DEP_FLOAT;
+            simple = false;
+        }
+
+        /* Geometria vecchia: dal parametro (cache viewer) o, se il documento
+         * e' gia' layoutato, dal placement corrente. */
+        if(out->old_h <= 0 && h->m_full_layout_done)
+        {
+            const litehtml::position op = pel->get_placement();
+            out->old_x = static_cast<int>(op.x);
+            out->old_y = static_cast<int>(op.y);
+            out->old_w = static_cast<int>(op.width);
+            out->old_h = static_cast<int>(op.height);
+        }
+
+        const auto& para_ooxml = h->container->model->paragraph_ooxml;
+        if(para_index < 0 || para_index >= static_cast<int>(para_ooxml.size()))
+        {
+            out->deps = deps | LD_BLOCK_DEP_CONTENT;
+            return finish(1);
+        }
+        bool single_paragraph = false;
+        deps |= block_deps_from_ooxml(para_ooxml[para_index], &single_paragraph);
+        if(!single_paragraph)
+            simple = false;
+        /* Il blocco e' stato editato: la dipendenza contenuto e' sempre vera. */
+        deps |= LD_BLOCK_DEP_CONTENT;
+
+#if REL_MEASURE_LOGS
+        QueryPerformanceCounter(&cb);
+        RLOG("[REL_CLASS] para=%d classify=%.2f ms\n", para_index,
+             (cb.QuadPart - ca.QuadPart) * 1000.0 / (cf.QuadPart > 0 ? cf.QuadPart : 1));
+#endif
+        out->deps   = deps;
+        out->simple = simple ? 1 : 0;
+        if(!simple)
+            return finish(1);
+
+        int new_w = 0, new_h = 0;
+        if(!measure_paragraph_height(h, para_index, max_width, ops, user, &new_w, &new_h))
+            return finish(1);
+        out->new_x = 0;
+        out->new_y = 0;
+        out->new_w = new_w;
+        out->new_h = new_h;
+        if(out->old_h > 0)
+            out->delta = out->new_h - out->old_h;
+        /* ok solo se il documento principale e' layoutato e il blocco non
+         * cambia altezza: nessuno shift da propagare. In Fase 3 questo dato
+         * e' di misura: il chiamante fa comunque il render completo perche'
+         * dopo un edit l'albero principale non e' layoutato. */
+        out->ok       = (h->m_full_layout_done && out->old_h > 0 && out->delta == 0) ? 1 : 0;
+        out->fallback = out->ok ? 0 : 1;
+        return finish(1);
+    }
+    catch(...)
+    {
+        out->deps   = deps | LD_BLOCK_DEP_CONTENT;
+        out->simple = 0;
+        return finish(0);
+    }
+}
+
+/* Fase 4 (strada 2): rilayout del solo paragrafo dentro l'albero reale.
+ *
+ * In litehtml le posizioni dei render item sono relative al content box del
+ * genitore: se il paragrafo cambia altezza basta rieseguire il layout del suo
+ * render item (con lo stesso containing block del layout precedente), poi
+ * traslare del delta i fratelli successivi e propagare il delta alle altezze
+ * degli antenati. I sottoalberi traslati non vanno ri-layoutati: le loro
+ * posizioni interne restano valide rispetto al genitore.
+ *
+ * Gate conservativi (ogni fallimento -> 0, il chiamante ricade sul render
+ * completo): niente float/posizionati nel sottoalbero, nessun antenato con
+ * altezza fissa (il delta non si propagherebbe ai fratelli). */
+static int relayout_paragraph_in_tree(ld_doc* h, int para_index, int max_width,
+                                     ld_block_layout* out)
+{
+    (void)max_width; /* il containing block e' gia' memorizzato nel render item */
+    if(!h || !h->doc || !h->doc->root() || !out)
+        return 0;
+
+    out->simple   = 0;
+    out->ok       = 0;
+    out->fallback = 1;
+
+    litehtml::element::ptr pel = find_paragraph_element(h->doc->root(), para_index);
+    if(!pel)
+        return 0;
+    auto ri = pel->get_render_item();
+    if(!ri)
+        return 0;
+    auto parent = ri->parent();
+    if(!parent)
+        return 0;
+    if(block_has_out_of_flow(pel))
+        return 0;
+    /* Float/posizionati nei fratelli PRECEDENTI: il formato del genitore
+     * potrebbe ancora essere attivo e restringere le righe del paragrafo.
+     * La scansione dei sottoalberi precedenti e' O(documento) in nodi ma non
+     * fa layout: costo trascurabile rispetto all'edit. */
+    for(auto cur = pel; cur && cur->parent(); cur = cur->parent())
+    {
+        for(const auto& sib : cur->parent()->children())
+        {
+            if(sib == cur)
+                break;
+            if(block_has_out_of_flow(sib))
+                return 0;
+        }
+    }
+    for(auto a = parent; a && !a->is_root(); a = a->parent())
+    {
+        if(!a->css().get_height().is_predefined())
+            return 0;
+    }
+
+    const litehtml::position old_place = pel->get_placement();
+    const litehtml::pixel_t  old_h     = ri->pos().height;
+    /* Geometria valida solo se il documento e' gia' stato layoutato almeno
+     * una volta (dopo un rebuild completo tutte le posizioni sono azzerate e
+     * il containing block memorizzato e' vuoto). */
+    if(old_h.value() <= 0.0f || ri->last_containing_block().render_width.value.value() <= 0.0f)
+        return 0;
+
+    /* Stessa chiamata del genitore durante il layout completo: il contesto
+     * memorizzato e' quello di allora, il formato e' locale (nessun float). */
+    ri->render(ri->left(), ri->top(), ri->last_containing_block(), nullptr);
+
+    const litehtml::pixel_t new_h = ri->pos().height;
+    /* Shift ESATTO (float) dei fratelli: le altezze litehtml sono
+     * frazionarie, troncare accumulerebbe errore a ogni edit. Il delta
+     * intero esposto al chiamante e' invece la differenza delle altezze
+     * troncate, la stessa grandezza che usa la cache a blocchi. */
+    const litehtml::pixel_t shift = new_h - old_h;
+    const int               delta = static_cast<int>(new_h) - static_cast<int>(old_h);
+
+    if(shift.value() != 0.0f)
+    {
+        bool found = false;
+        for(auto& sib : parent->children())
+        {
+            if(sib == ri)
+            {
+                found = true;
+                continue;
+            }
+            if(found && sib)
+                sib->pos().y += shift;
+        }
+        /* Antenati: cresce l'altezza e si spostano i loro fratelli successivi. */
+        for(auto a = parent; a; a = a->parent())
+        {
+            a->pos().height += shift;
+            auto up = a->parent();
+            if(!up)
+                break;
+            bool seen = false;
+            for(auto& sib : up->children())
+            {
+                if(sib == a)
+                {
+                    seen = true;
+                    continue;
+                }
+                if(seen && sib)
+                    sib->pos().y += shift;
+            }
+        }
+        h->doc->adjust_document_height(shift);
+    }
+
+    /* La geometria delle pagine dipende dalle y dei page-break: da rifare.
+     * L'albero resta comunque layoutato per intero (solo il paragrafo e i
+     * successivi sono cambiati), quindi il full layout e' di nuovo valido. */
+    h->m_page_heights.clear();
+    h->m_page_y_offsets.clear();
+    h->m_last_rendered_page = -1;
+    h->m_full_layout_done  = true;
+
+    const litehtml::position new_place = pel->get_placement();
+    out->para_index = para_index;
+    out->old_x      = static_cast<int>(old_place.x);
+    out->old_y      = static_cast<int>(old_place.y);
+    out->old_w      = static_cast<int>(old_place.width);
+    out->old_h      = static_cast<int>(old_h);
+    out->new_x      = static_cast<int>(new_place.x);
+    out->new_y      = static_cast<int>(new_place.y);
+    out->new_w      = static_cast<int>(new_place.width);
+    out->new_h      = static_cast<int>(new_h);
+    out->delta      = delta;
+    out->simple     = 1;
+    out->ok         = 1;
+    out->fallback   = 0;
+    return 1;
+}
+
+} // namespace
+
+int ld_relayout_block(void* doc, int para_index, int max_width, int old_h, ld_block_layout* out)
+{
+    return relayout_block_impl(static_cast<ld_doc*>(doc), para_index, max_width, old_h,
+                               nullptr, nullptr, out);
+}
+
+int ld_relayout_block_capture(void* doc, int para_index, int max_width, int old_h,
+                              ld_block_layout* out, const ld_layout_cache_ops* ops, void* user)
+{
+    return relayout_block_impl(static_cast<ld_doc*>(doc), para_index, max_width, old_h,
+                               ops, user, out);
+}
+
+int ld_relayout_paragraph_tree(void* doc, int para_index, int max_width, ld_block_layout* out)
+{
+    try
+    {
+        return relayout_paragraph_in_tree(static_cast<ld_doc*>(doc), para_index, max_width, out);
+    }
+    catch(...)
+    {
+        return 0;
+    }
+}
+
 void ld_invalidate_font_cache(void* doc)
 {
     // Mark font cache as invalidated; actual clearing and render tree rebuild
@@ -2164,6 +2739,60 @@ namespace {
     void null_get_viewport(int* x, int* y, int* w, int* h) { if(x)*x=0; if(y)*y=0; if(w)*w=800; if(h)*h=600; }
     void null_get_media_features(lh_media_features* m) { if(m) { m->type=0; m->width=800; m->height=600; m->device_width=800; m->device_height=600; m->color=8; m->color_index=256; m->monochrome=0; m->resolution=96; } }
     void null_redraw_box(int, int, int, int) {}
+
+    /* Fase 4: estrazione del layout del mini-documento di misura. Riusa la
+     * tecnica di ld_extract_layout (draw pass con callback no-op e renderer
+     * disabilitato), ma sul documento di misura, cosi' la cache temporanea
+     * del chiamante riceve paragrafi e run del blocco ricalcolato con gli
+     * stessi callback della cache reale. */
+    void extract_mini_layout(ld_doc* h, const litehtml::document::ptr& mini_doc,
+                             const ld_layout_cache_ops* ops, void* user)
+    {
+        if(!h || !h->container || !mini_doc || !mini_doc->root() || !ops)
+            return;
+        auto* c = h->container;
+        c->layout_cache_ops = ops;
+        c->layout_cache_user = user;
+        c->last_para_y = -10000;
+        c->last_para_id = -1;
+        c->para_counter = 0;
+        c->extract_paras.clear();
+        for(auto& pel : mini_doc->root()->select_all("[data-ld-paragraph-index]"))
+        {
+            if(!pel)
+                continue;
+            const char* idx_str = pel->get_attr("data-ld-paragraph-index");
+            if(!idx_str)
+                continue;
+            c->extract_paras.push_back(
+                std::make_pair(std::atoi(idx_str), pel->get_placement()));
+        }
+        c->in_layout_extraction = true;
+        lh_callbacks saved_lh = c->cb.lh;
+        void* saved_renderer = c->cb.renderer;
+        c->cb.lh.draw_text = null_draw_text;
+        c->cb.lh.draw_solid_fill = null_draw_solid_fill;
+        c->cb.lh.draw_borders = null_draw_borders;
+        c->cb.lh.set_caption = null_set_caption;
+        c->cb.lh.on_anchor_click = null_on_anchor_click;
+        c->cb.lh.set_cursor = null_set_cursor;
+        c->cb.lh.get_viewport = null_get_viewport;
+        c->cb.lh.get_media_features = null_get_media_features;
+        c->cb.lh.redraw_box = null_redraw_box;
+        c->cb.renderer = nullptr;
+        litehtml::position clip(0, 0, static_cast<int>(mini_doc->width()),
+                               static_cast<int>(mini_doc->height()));
+        try
+        {
+            mini_doc->draw(0, 0, 0, &clip);
+        }
+        catch(...)
+        {
+        }
+        c->cb.lh = saved_lh;
+        c->cb.renderer = saved_renderer;
+        c->in_layout_extraction = false;
+    }
 }
 
 void ld_extract_layout(void* doc)
@@ -2188,7 +2817,34 @@ void ld_extract_layout(void* doc)
             if (!idx_str) continue;
             h->container->extract_paras.push_back(
                 std::make_pair(std::atoi(idx_str), pel->get_placement()));
+#if REL_MEASURE_LOGS
+            {
+                const litehtml::position& pp = h->container->extract_paras.back().second;
+                RLOG("[REL_COLL] id=%d el=%p y=%.3f h=%.3f\n", std::atoi(idx_str),
+                     (void*)pel.get(), (double)pp.y, (double)pp.height);
+            }
+#endif
         }
+#if REL_MEASURE_LOGS
+        /* Diagnostica: piu' elementi con lo stesso indice (paragrafo spezzato
+         * su piu' pagine o annidato) fanno divergere l'h che la cache riceve
+         * (dal frammento che contiene il run) da quella di ld_paragraph_box
+         * (primo match). */
+        {
+            std::map<int, std::vector<litehtml::position>> by_id;
+            for (const auto& ep : h->container->extract_paras)
+                by_id[ep.first].push_back(ep.second);
+            for (const auto& kv : by_id) {
+                if (kv.second.size() < 2)
+                    continue;
+                RLOG("[REL_DUPID] id=%d n=%zu", kv.first, kv.second.size());
+                for (const auto& pp : kv.second)
+                    RLOG(" (%d,%d %dx%d)", static_cast<int>(pp.x), static_cast<int>(pp.y),
+                         static_cast<int>(pp.width), static_cast<int>(pp.height));
+                RLOG("\n");
+            }
+        }
+#endif
     }
 
     // Enable extraction mode
@@ -2344,6 +3000,10 @@ int ld_paragraph_box(void* doc, int index, int* x, int* y, int* w, int* ph)
     try
     {
         auto paras = h->doc->root()->select_all("[data-ld-paragraph-index]");
+        int found = 0;
+#if REL_MEASURE_LOGS
+        int match_n = 0;
+#endif
         for (auto& el : paras)
         {
             if (!el) continue;
@@ -2352,12 +3012,26 @@ int ld_paragraph_box(void* doc, int index, int* x, int* y, int* w, int* ph)
             int idx = std::atoi(idx_str);
             if (idx != index) continue;
             litehtml::position pos = el->get_placement();
+#if REL_MEASURE_LOGS
+            /* Diagnostica: elenca TUTTI gli elementi con lo stesso indice.
+             * Il box pubblico resta il primo match (comportamento storico),
+             * ma cosi' si vede se la cache ne usa un altro. */
+            RLOG("[REL_BOX] id=%d match=%d el=%p box=(%d,%d %dx%d) hf=%.3f%s\n", index, ++match_n,
+                 (void*)el.get(), static_cast<int>(pos.x), static_cast<int>(pos.y),
+                 static_cast<int>(pos.width), static_cast<int>(pos.height),
+                 (double)pos.height,
+                 found ? " (ignorato: vince il primo)" : "");
+            if (found)
+                continue;
+#endif
+            found = 1;
             *x = static_cast<int>(pos.x);
             *y = static_cast<int>(pos.y);
             *w = static_cast<int>(pos.width);
             *ph = static_cast<int>(pos.height);
-            return (*w > 0 && *ph > 0) ? 1 : 0;
         }
+        if (found)
+            return (*w > 0 && *ph > 0) ? 1 : 0;
     }
     catch (...) {}
     return 0;
@@ -2861,6 +3535,250 @@ static bool rebuild_doc_from_model(ld_doc* h)
     return true;
 }
 
+/* Testo normalizzato per confrontare OOXML e DOM: NBSP -> spazio, whitespace
+ * collassato e trim. Il builder trasforma spazi ripetuti/di bordo e tab in
+ * NBSP/spazi, quindi il confronto grezzo darebbe falsi negativi. */
+static std::string normalize_paragraph_text(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    bool last_space = true;
+    for(size_t i = 0; i < s.size(); ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if(c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        {
+            if(!last_space)
+                out += ' ';
+            last_space = true;
+        }
+        else if(c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0xA0)
+        {
+            if(!last_space)
+                out += ' ';
+            last_space = true;
+            ++i;
+        }
+        else
+        {
+            out += static_cast<char>(c);
+            last_space = false;
+        }
+    }
+    if(!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+/* Fase 4c: sostituzione in-place del paragrafo nell'albero litehtml.
+ * Evita il rebuild completo del documento (parse dell'intero document.xml +
+ * DocxBuilder su tutti i blocchi): costruisce un mini-documento per il solo
+ * paragrafo, ne adotta i figli nel <p> corrispondente del documento principale
+ * e ricostruisce l'albero di render. Ritorna 1 se l'albero e' stato aggiornato;
+ * 0 se il chiamante deve ricadere sul rebuild completo. */
+/* Testo del sottoalbero DOM: come get_text(), ma <br> diventa '\n' per
+ * restare allineato al plain OOXML (w:br -> a capo). */
+static void collect_dom_text(const litehtml::element::ptr& el, std::string& out)
+{
+    if(!el)
+        return;
+    if(el->is_text())
+    {
+        el->get_text(out);
+        return;
+    }
+    if(el->is_break())
+    {
+        out += '\n';
+        return;
+    }
+    for(const auto& child : el->children())
+        collect_dom_text(child, out);
+}
+
+/* Chiave semantica dello stile di un paragrafo OOXML: la stessa usata da
+ * StyleCache per generare la classe CSS. Il confronto testuale del w:pPr non
+ * e' affidabile (il patch OOXML puo' riserializzarlo diversamente a stile
+ * identico), mentre la chiave normalizza tutto. */
+static std::string paragraph_style_key(const litedocx::DocxModel& model, const std::string& p_xml)
+{
+    auto root = litedocx::xml_parse(p_xml.c_str(), p_xml.size());
+    if(!root || !root->is("p"))
+        return std::string();
+    litedocx::ParaProps direct;
+    litedocx::parse_para_props(root->child("pPr"), direct);
+    const litedocx::ParaProps props = litedocx::resolve_para(model, direct);
+    return litedocx::StyleCache::para_style_key(props);
+}
+
+/* Restyle e ricostruzione dei render item limitati al sottoalbero di un
+ * elemento. Equivale a rebuild_render_tree() ma in O(paragrafo):
+ * refresh_styles() rivaluta i selettori gia' applicati nel nuovo contesto,
+ * compute_styles() ricalcola il CSS con i font del documento principale e i
+ * render item del sottoalbero vengono ricreati come in
+ * document::append_children_from_string(). La geometria viene poi rifatta dal
+ * layout completo successivo. */
+static void restyle_subtree(const litehtml::element::ptr& el)
+{
+    if(!el)
+        return;
+    el->refresh_styles();
+    el->compute_styles();
+
+    auto parent_render = el->get_render_item();
+    if(!parent_render)
+        return;
+    parent_render->children().clear();
+    for(const auto& child : el->children())
+    {
+        auto child_render = child->create_render_item(parent_render);
+        if(child_render)
+        {
+            child_render = child_render->init();
+            parent_render->add_child(child_render);
+        }
+    }
+}
+
+static int replace_paragraph_inplace_impl(ld_doc* h, int index, const std::string& old_plain,
+                                          const std::string& old_p_xml)
+{
+    /* Diagnostica: ogni uscita anticipata logga il motivo (REL_MEASURE_LOGS),
+     * cosi' un fallback inatteso non resta muto. */
+    auto fail = [&](const char* why) -> int
+    {
+#if REL_MEASURE_LOGS
+        RLOG("[REL_INPLACE] para=%d skip=%s\n", index, why);
+#else
+        (void)why;
+#endif
+        return 0;
+    };
+
+    if(!h || !h->doc || !h->doc->root() || !h->container || !h->container->model)
+        return fail("no-doc");
+    litedocx::DocxModel& model = *h->container->model;
+    if(index < 0 || index >= static_cast<int>(model.paragraph_ooxml.size()))
+        return fail("bad-index");
+
+    /* Solo paragrafi semplici: niente tabelle, float, page-break o liste.
+     * Per questi casi la struttura nel documento principale puo' differire
+     * dal mini-documento e l'adozione dei figli non sarebbe equivalente. */
+    bool single_paragraph = false;
+    const unsigned deps = block_deps_from_ooxml(model.paragraph_ooxml[index], &single_paragraph);
+    if(deps != 0 || !single_paragraph)
+        return fail("deps");
+
+    litehtml::element::ptr pel = find_paragraph_element(h->doc->root(), index);
+    if(!pel)
+        return fail("no-el");
+    if(pel->tag() != litehtml::_p_)
+        return fail("not-p");
+    /* Il genitore non deve essere per forza <body>: lo stile finale viene
+     * ricalcolato nel contesto reale del documento principale. Tabelle, liste
+     * e float sono gia' esclusi dalle dipendenze. */
+
+    /* Verifica di identita': l'indice del builder include i segnaposto delle
+     * liste annidate, quindi l'elemento con questo indice potrebbe non essere
+     * il paragrafo OOXML omonimo. Se il testo corrente non coincide con quello
+     * vecchio del modello (normalizzato) si ricade sul rebuild completo. */
+    {
+        std::string el_text;
+        collect_dom_text(pel, el_text);
+        const std::string el_norm = normalize_paragraph_text(el_text);
+        const std::string ox_norm = normalize_paragraph_text(old_plain);
+        if(el_norm != ox_norm)
+        {
+#if REL_MEASURE_LOGS
+            RLOG("[REL_INPLACE] para=%d text-mismatch el='%.60s' ooxml='%.60s'\n",
+                 index, el_norm.c_str(), ox_norm.c_str());
+#endif
+            return fail("text");
+        }
+    }
+
+#if REL_MEASURE_LOGS
+    LARGE_INTEGER tf, ta, tb;
+    QueryPerformanceFrequency(&tf);
+    QueryPerformanceCounter(&ta);
+#endif
+    /* Stessa copia leggera di measure_paragraph_height: il builder ha bisogno
+     * di stili, sezione, rel e theme del documento principale. */
+    litedocx::DocxModel mini;
+    mini.styles        = model.styles;
+    mini.numbering     = model.numbering;
+    mini.rels          = model.rels;
+    mini.theme         = model.theme;
+    mini.section       = model.section;
+    mini.styles_xml    = model.styles_xml;
+    mini.numbering_xml = model.numbering_xml;
+    mini.theme_xml     = model.theme_xml;
+    mini.rels_xml      = model.rels_xml;
+    mini.file_name     = model.file_name;
+    mini.document_xml  = wrap_single_paragraph_xml(model.paragraph_ooxml[index]);
+
+    litedocx::DocxBuilder builder(mini, h->container);
+    litehtml::document::ptr mini_doc = builder.build();
+    if(!mini_doc || !mini_doc->root())
+        return fail("mini-build");
+    litehtml::element::ptr mini_par = find_paragraph_element(mini_doc->root(), 0);
+    if(!mini_par || mini_par->tag() != litehtml::_p_)
+        return fail("mini-p");
+
+    /* Il <p> principale conserva la sua classe: lo stile del paragrafo deve
+     * essere lo stesso. I nomi di classe non sono confrontabili tra documenti
+     * (StyleCache li numera per build), quindi si confrontano le chiavi
+     * semantiche del w:pPr risolto. */
+    if(paragraph_style_key(model, old_p_xml) != paragraph_style_key(model, model.paragraph_ooxml[index]))
+        return fail("ppr");
+#if REL_MEASURE_LOGS
+    QueryPerformanceCounter(&tb);
+    double build_ms = (tb.QuadPart - ta.QuadPart) * 1000.0 / (tf.QuadPart > 0 ? tf.QuadPart : 1);
+    QueryPerformanceCounter(&ta);
+#endif
+    /* Il mini-documento resta vivo fino alla fine: i font handle dei figli
+     * adottati appartengono al suo font map e vengono riassegnati da
+     * restyle_subtree (compute_styles sul documento principale). */
+    h->doc->adopt_children(*pel, *mini_par);
+#if REL_MEASURE_LOGS
+    QueryPerformanceCounter(&tb);
+    double adopt_ms = (tb.QuadPart - ta.QuadPart) * 1000.0 / (tf.QuadPart > 0 ? tf.QuadPart : 1);
+    QueryPerformanceCounter(&ta);
+#endif
+    restyle_subtree(pel);
+#if REL_MEASURE_LOGS
+    QueryPerformanceCounter(&tb);
+    double rebuild_ms = (tb.QuadPart - ta.QuadPart) * 1000.0 / (tf.QuadPart > 0 ? tf.QuadPart : 1);
+    RLOG("[REL_INPLACE] para=%d mini_build=%.2f adopt=%.2f rebuild_tree=%.2f ms\n",
+         index, build_ms, adopt_ms, rebuild_ms);
+#endif
+
+    h->container->doc = h->doc;
+    h->m_page_heights.clear();
+    h->m_page_y_offsets.clear();
+    h->m_last_rendered_page = -1;
+    h->m_full_layout_done = false;
+    return 1;
+}
+
+/* Un'eccezione a meta' mutazione lascia l'albero in stato incerto: si torna 0
+ * cosi' il chiamante ricostruisce il documento dal modello. */
+static int replace_paragraph_inplace(ld_doc* h, int index, const std::string& old_plain,
+                                     const std::string& old_p_xml)
+{
+    try
+    {
+        return replace_paragraph_inplace_impl(h, index, old_plain, old_p_xml);
+    }
+    catch(...)
+    {
+#if REL_MEASURE_LOGS
+        RLOG("[REL_INPLACE] para=%d skip=exception\n", index);
+#endif
+        return 0;
+    }
+}
+
 int ld_paragraph_set_text(void* doc, int index, const char* text)
 {
     auto* h = static_cast<ld_doc*>(doc);
@@ -2902,7 +3820,8 @@ int ld_paragraph_replace_text(void* doc, int index, const char* text)
         if(index < 0 || index >= (int)para_ooxml.size())
             return 0;
 
-        std::string p_xml = para_ooxml[index];
+        std::string p_xml          = para_ooxml[index];
+        const std::string old_p_xml = p_xml;
         std::string old_plain;
         {
             auto root = litedocx::xml_parse(p_xml.c_str(), p_xml.size());
@@ -2915,6 +3834,9 @@ int ld_paragraph_replace_text(void* doc, int index, const char* text)
         }
         if(!replace_paragraph_ooxml_text(p_xml, old_plain, text))
         {
+#if REL_MEASURE_LOGS
+            RLOG("[REL_INPLACE] para=%d skip=nopatch\n", index);
+#endif
             DLOG("[ld_paragraph_replace_text] OOXML patch failed, falling back to set_text\n");
             return ld_paragraph_set_text(doc, index, text);
         }
@@ -2922,10 +3844,17 @@ int ld_paragraph_replace_text(void* doc, int index, const char* text)
         para_ooxml[index] = p_xml;
         if (!replace_nth_paragraph(h->container->model->document_xml, index, p_xml))
         {
+#if REL_MEASURE_LOGS
+            RLOG("[REL_INPLACE] para=%d skip=nth\n", index);
+#endif
             DLOG("[ld_paragraph_replace_text] replace_nth_paragraph failed, falling back to set_text\n");
             return ld_paragraph_set_text(doc, index, text);
         }
         h->container->model->dirty = false;
+
+        // In-place: aggiorna il solo paragrafo nell'albero esistente.
+        if(replace_paragraph_inplace(h, index, old_plain, old_p_xml))
+            return 1;
 
         // Rebuild litehtml document from updated XML
         h->container->text_width_cache.reset_stats();
@@ -3054,25 +3983,10 @@ int ld_paragraph_get_ooxml(void* doc, int index, char** out_xml)
 
 static bool replace_nth_paragraph(std::string& xml, int n, const std::string& replacement)
 {
-    size_t pos = 0;
-    int count = 0;
-    while (true)
-    {
-        size_t start = xml.find("<w:p", pos);
-        if (start == std::string::npos) break;
-        size_t end = xml.find("</w:p>", start);
-        if (end == std::string::npos) break;
-        end += 6; // include </w:p>
-        if (count == n)
-        {
-            xml.replace(start, end - start, replacement);
-            return true;
-        }
-        pos = end;
-        ++count;
-        if (count > 100000) break;
-    }
-    return false;
+    size_t start = 0, end = 0;
+    if (!find_nth_paragraph_span(xml, n, &start, &end)) return false;
+    xml.replace(start, end - start, replacement);
+    return true;
 }
 
 int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)
@@ -3088,6 +4002,20 @@ int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)
         auto& para_ooxml = h->container->model->paragraph_ooxml;
         if (index >= 0 && index < (int)para_ooxml.size())
         {
+            /* Testo del paragrafo prima dell'edit: serve alla verifica di
+             * identita' del percorso in-place. */
+            std::string old_plain;
+            const std::string old_xml_copy = para_ooxml[index];
+            {
+                const std::string& old_xml = old_xml_copy;
+                auto root = litedocx::xml_parse(old_xml.c_str(), old_xml.size());
+                if (root && root->is("p"))
+                {
+                    std::vector<OoxmlTextUnit> units;
+                    collect_ooxml_text_units(root.get(), units);
+                    old_plain = units_to_plain(units);
+                }
+            }
             para_ooxml[index] = ooxml;
             if (!replace_nth_paragraph(h->container->model->document_xml, index, ooxml))
             {
@@ -3095,7 +4023,11 @@ int ld_paragraph_set_ooxml(void* doc, int index, const char* ooxml)
                 return 0;
             }
             h->container->model->dirty = false;
-            
+
+            // 2b. In-place: aggiorna il solo paragrafo nell'albero esistente.
+            if(replace_paragraph_inplace(h, index, old_plain, old_xml_copy))
+                return 1;
+
             // 3. Rebuild litehtml document from updated XML
             LARGE_INTEGER tb0, tb1;
             QueryPerformanceCounter(&tb0);

@@ -33,6 +33,7 @@ litehtml::rendered_width litehtml::render_item::render(pixel_t x, pixel_t y,
 {
     calc_outlines(containing_block_size.width);
 
+    m_last_containing_block = containing_block_size;
     m_pos.clear();
     m_pos.move_to(x, y);
 

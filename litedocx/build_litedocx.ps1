@@ -5,7 +5,7 @@ param(
     [string]$Gcc,
     [string]$Gxx,
     [string]$Here,
-    [ValidateSet('Release','Debug','Timing')]
+    [ValidateSet('Release','Debug','Timing','Measure')]
     [string]$Configuration = 'Release'
 )
 
@@ -60,6 +60,14 @@ function Compile-File($src, $dst, $compiler, $flags) {
         $flagList += '-DD2D_DEBUG_LOGS=0'
         $flagList += '-DLITEDOCX_DEBUG=0'
         $flagList += '-DTIMING_LOGS=1'
+    } elseif ($Configuration -eq 'Measure') {
+        # Solo i log della misura incrementale ([REL_*]), senza il rumore di
+        # TIMING_LOGS: e' la configurazione da usare insieme a build_debug.bat.
+        $flagList += '-O2'
+        $flagList += '-DD2D_DEBUG_LOGS=0'
+        $flagList += '-DLITEDOCX_DEBUG=0'
+        $flagList += '-DTIMING_LOGS=0'
+        $flagList += '-DREL_MEASURE_LOGS=1'
     } else {
         $flagList += '-DD2D_DEBUG_LOGS=0'
         $flagList += '-DLITEDOCX_DEBUG=0'

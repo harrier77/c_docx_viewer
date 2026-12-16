@@ -1242,6 +1242,40 @@ namespace litehtml
         fix_tables_layout();
     }
 
+    void document::adopt_children(element& target, element& source)
+    {
+        if(&target == &source)
+        {
+            return;
+        }
+
+        elements_list moved = source.children();
+        for(const auto& child : moved)
+        {
+            source.removeChild(child);
+        }
+
+        target.clearRecursive();
+
+        auto self = shared_from_this();
+        // Gli elementi provengono da un altro documento: aggiorna m_doc su tutto
+        // il sottoalbero, altrimenti get_document() resterebbe agganciato al
+        // documento sorgente (e dopo la sua distruzione sarebbe nullo).
+        std::function<void(const element::ptr&)> fix_document = [&](const element::ptr& el) {
+            el->m_doc = self;
+            for(const auto& child : el->children())
+            {
+                fix_document(child);
+            }
+        };
+
+        for(const auto& child : moved)
+        {
+            target.appendChild(child);
+            fix_document(child);
+        }
+    }
+
     void document::dump(dumper& cout)
     {
         if(m_root_render)
