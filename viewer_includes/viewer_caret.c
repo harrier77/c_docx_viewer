@@ -615,15 +615,17 @@ void caret_on_timer(void)
     if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
-/* Il buffer è cambiato durante il job? Serve solo ai log di re-anchor:
- * come variabile locale generava "unused variable" nelle build senza
- * CARET_DEBUG_LOGS, perché i CLOG spariscono. Come funzione usata negli
- * argomenti dei CLOG non c'è nulla da dichiarare quando i log sono spenti. */
+/* Il buffer è cambiato durante il job? Serve solo ai log di re-anchor
+ * (argomenti dei CLOG): con CARET_DEBUG_LOGS=0 i CLOG spariscono, quindi
+ * la funzione va compilata solo nelle build di debug, altrimenti
+ * -Wunused-function. */
+#if defined(CARET_DEBUG_LOGS) && CARET_DEBUG_LOGS
 static int caret_text_changed(void)
 {
     return g_caret_committed && g_caret_text &&
            strcmp(g_caret_text, g_caret_committed) != 0;
 }
+#endif
 
 void caret_reanchor_after_render(void)
 {

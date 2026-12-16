@@ -174,8 +174,8 @@ static void save_docx_file(const char *path)
 
 /*
  * Esporta il documento aperto in un unico file HTML con il CSS incorporato.
- * Le immagini non sono incluse: il convertitore (main_include/wml.c) ignora
- * w:drawing/w:pict, quindi l'HTML resta autosufficiente.
+ * Le immagini non sono incluse: il convertitore (docx2html.dll, sorgenti
+ * main_include/wml.c) ignora w:drawing/w:pict, l'HTML resta autosufficiente.
  *
  * Per includere anche le modifiche non ancora salvate si ricostruisce in
  * memoria il DOCX con il word/document.xml aggiornato fornito dalla DLL
@@ -241,9 +241,11 @@ static void export_html_file(const char *path)
     char out_path[MAX_PATH] = "";
     char title[260];
     const char *name, *dot;
-    docx_html h;
-    docx_html_opts opts;
+    char errbuf[192];
+    unsigned char *html = NULL;
+    size_t html_len = 0;
     int ok = 0;
+    int file_written = 0; /* dh_convert_file_a scrive gia' il file di destinazione */
 
     if (!path || !path[0] || !g_doc)
     {
@@ -284,13 +286,9 @@ static void export_html_file(const char *path)
     if (!GetSaveFileNameA(&ofn))
         return;
 
-    memset(&h, 0, sizeof(h));
-    opts.title = title;
-    opts.extra_css = NULL;
-    opts.font_px = 0;
-    opts.full_document = 1;
+    errbuf[0] = '\0';
 
-    /* Prima scelta: DOCX in memoria con le modifiche correnti. */
+    /* Prima scelta: DOCX in memoria con le modifiche correnti (docx2html.dll). */
     {
         char *document_xml = NULL;
         if (ld_get_document_xml(g_doc, &document_xml) && document_xml)
@@ -299,36 +297,43 @@ static void export_html_file(const char *path)
             size_t img_size = 0;
             if (build_docx_image(path, document_xml, &img, &img_size))
             {
-                ok = docx_mem_to_html(img, img_size, &opts, &h);
+                ok = dh_convert_mem((const unsigned char *)img, img_size,
+                                    title, NULL, 0, 1,
+                                    &html, &html_len, errbuf, sizeof(errbuf));
                 mz_free(img);
             }
             ld_free_string(document_xml);
         }
     }
     if (!ok)
-        ok = docx_file_to_html(path, &opts, &h);
+    {
+        ok = dh_convert_file_a(path, out_path, title, NULL, 0, 1,
+                               errbuf, sizeof(errbuf));
+        file_written = ok ? 1 : 0;
+    }
 
     if (!ok)
     {
-        MessageBoxA(g_hwnd, h.error[0] ? h.error : "Esportazione non riuscita.",
+        MessageBoxA(g_hwnd, errbuf[0] ? errbuf : "Esportazione non riuscita.",
                     "d2dview - Esporta HTML", MB_OK | MB_ICONERROR);
-        docx_html_free(&h);
+        if (html) dh_free(html);
         return;
     }
 
+    if (!file_written)
     {
         FILE *fp = fopen(out_path, "wb");
-        if (!fp || fwrite(h.data, 1, h.len, fp) != h.len)
+        int wok = fp && (!html_len || fwrite(html, 1, html_len, fp) == html_len);
+        if (fp) fclose(fp);
+        dh_free(html);
+        html = NULL;
+        if (!wok)
         {
-            if (fp) fclose(fp);
             MessageBoxA(g_hwnd, "Impossibile scrivere il file HTML.",
                         "d2dview - Esporta HTML", MB_OK | MB_ICONERROR);
-            docx_html_free(&h);
             return;
         }
-        fclose(fp);
     }
-    docx_html_free(&h);
 
     {
         char msg[MAX_PATH + 80];

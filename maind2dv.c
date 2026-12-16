@@ -33,7 +33,7 @@
 #include "text_utf8.h"
 #include "document.h"
 #include "miniz_zip/miniz.h"
-#include "main_include/docx.h"
+#include "docx2html/docx2html_c.h"
 
 /* Accesso allo stato di layout (vedi func_gdi/layout.h). */
 #define LAY layout_get()

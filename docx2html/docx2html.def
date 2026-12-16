@@ -1,0 +1,7 @@
+LIBRARY docx2html
+EXPORTS
+    dh_version
+    dh_convert_file_a
+    dh_convert_file_w
+    dh_convert_mem
+    dh_free
