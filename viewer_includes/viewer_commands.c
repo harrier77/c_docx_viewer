@@ -73,5 +73,8 @@ static void viewer_on_command(HWND hwnd, WPARAM wp)
         }
         if (g_path[0]) export_html_file(g_path);
         return;
+    case IDM_TB_LAYOUT:
+        show_layout_dialog(hwnd);
+        return;
     }
 }

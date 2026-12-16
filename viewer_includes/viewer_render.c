@@ -253,6 +253,22 @@ static void request_render_ex(int w, JobKind job_kind, int para_index)
     LOG_RENDER("render job enqueued");
 }
 
+/* Prototipo: la definizione segue subito dopo (deve precedere l'uso qui in
+ * viewer_relayout_all). */
+static void request_render(int w);
+
+/* Entry point pubblico per richiedere un re-render completo (es. dopo aver
+ * cambiato il padding orizzontale di layout a runtime). Chiamare solo dal
+ * thread UI. Ignorato se non c' un documento caricato o se  in corso un
+ * caricamento: nel secondo caso la larghezza  gi congelata in
+ * g_load_content_w e verr applicata a caricamento completato. */
+void viewer_relayout_all(void)
+{
+    if (!g_doc || g_load_active)
+        return;
+    request_render(layout_content_width());
+}
+
 static void request_render(int w)
 {
     request_render_ex(w, JOB_RENDER, -1);
@@ -266,8 +282,8 @@ static void request_paragraph_relayout(int para_index)
 }
 
 /* FASE 5/6: Renderizza un range di pagine (es. pagina 0, o 1-2 per lookahead).
- * Se il range è già coperto, non tocca il worker e non alza g_render_busy:
- * così lo scroll su pagine già layoutate non produce pagina bianca. */
+ * Se il range  gi coperto, non tocca il worker e non alza g_render_busy:
+ * cos lo scroll su pagine gi layoutate non produce pagina bianca. */
 static void request_render_range(int first_page, int last_page)
 {
     Job *j;
@@ -284,7 +300,7 @@ static void request_render_range(int first_page, int last_page)
     log_msg("[RENDER] request_render_range: first=%d last=%d g_last_rendered_page=%d g_render_busy=%d g_layout_complete=%d\n",
             first_page, last_page, g_last_rendered_page, g_render_busy, g_layout_complete);
 
-    /* Già layoutato fino a last_page: niente job, niente busy. */
+    /* Gi layoutato fino a last_page: niente job, niente busy. */
     if (g_last_rendered_page >= 0 && last_page <= g_last_rendered_page)
     {
         LOG_RENDER("range already rendered, skipping");
@@ -412,7 +428,7 @@ static void apply_loaded_doc(unsigned id, void *doc)
 
         /* Stima altezza documento SENZA chiamare ld_get_page_height/count
          * (possono triggerare full render sul thread UI - vedi D7). */
-        g_doc_h = 2000; /* fallback iniziale, sarà aggiornato dopo render */
+        g_doc_h = 2000; /* fallback iniziale, sar aggiornato dopo render */
         g_page_h_est = 1000;
         g_first_rendered_page = -1;
         g_last_rendered_page = -1;
@@ -516,7 +532,7 @@ static void on_render_done(void *doc, int used_w)
 
     /* ld_render_range oggi, al primo richiamo, fa full layout di tutto il
      * documento. Quindi dopo il primo RENDER_DONE possiamo considerare
-     * TUTTE le pagine già layoutate: niente altri job a ogni salto. */
+     * TUTTE le pagine gi layoutate: niente altri job a ogni salto. */
     {
         int page_count = ld_get_page_count(g_doc);
         if (page_count > 0)
@@ -547,7 +563,7 @@ static void on_render_done(void *doc, int used_w)
         layout_cache_dump_stats(g_layout_cache);
         DLOG("[RENDER_DONE] layout cache ready (extracted by worker)\n");
         /* Dopo un commit il caret e' stato nascosto (reanchor=1): qui la
-         * cache e' di nuovo valida e si può ricalcolare la posizione. */
+         * cache e' di nuovo valida e si pu ricalcolare la posizione. */
         caret_reanchor_after_render();
     } else {
         DLOG("[RENDER_DONE] ERROR: g_layout_cache is NULL!\n");
@@ -579,9 +595,9 @@ static void start_async_load(const char *path)
 
     if (!g_worker_started)
     {
-        /* Fallback sincrono: il worker non è disponibile. */
+        /* Fallback sincrono: il worker non  disponibile. */
         void *doc = ld_open_file(path, &g_cb, LAY->page_w, LAY->ch > 0 ? LAY->ch : 600);
-        /* D1: NON chiamare ld_render qui - apply_loaded_doc lancerà request_render */
+        /* D1: NON chiamare ld_render qui - apply_loaded_doc lancer request_render */
         g_load_active = 0;
         apply_loaded_doc(g_load_gen, doc);
         return;
@@ -694,7 +710,7 @@ void request_paragraph_apply(const char *text)
 }
 
 /* Commit del caret inline: come request_paragraph_apply ma con indice
- * esplicito e marcato come caret, così handle_edit_applied ri-ancora invece
+ * esplicito e marcato come caret, cos handle_edit_applied ri-ancora invece
  * di trattarlo come una modifica dell'editor OOXML. */
 void request_caret_apply(int para_index, const char *text)
 {

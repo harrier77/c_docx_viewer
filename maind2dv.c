@@ -18,7 +18,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #undef WINAPI_FAMILY_PARTITION
-/* COBJMACROS rende pubblici i metodi delle interfacce COM (ID2D1*, IDWrite*, …) */
+/* COBJMACROS rende pubblici i metodi delle interfacce COM (ID2D1*, IDWrite*, ) */
 #define COBJMACROS
 #include <dwrite.h>
 #include <commdlg.h>
@@ -64,6 +64,7 @@
 #include "viewer_includes/viewer_input.c"
 #include "viewer_includes/viewer_commands.c"
 #include "viewer_includes/viewer_editor_ui.c"
+#include "viewer_includes/viewer_layout_ui.c"
 #include "viewer_includes/viewer_preview.c"
 
 /* Prototipi delle funzioni usate dagli handler asincroni (definite nei
@@ -73,6 +74,12 @@ void show_document_preview(int para_index, int screen_y, int para_y,
                            int click_dx, int click_dy);
 void preview_follow_main(void);
 int g_preview_hwnd_open(void);
+/* Modale bloccante per il padding orizzontale di layout (bottone toolbar
+ * "Layout"); dopo Applica richiama viewer_relayout_all per riformattare. */
+void show_layout_dialog(HWND owner);
+/* Entry point per re-render completo (usato da viewer_layout_ui.c dopo aver
+ * cambiato il padding di layout). Definito in viewer_render.c (incluso prima). */
+void viewer_relayout_all(void);
 
 /* Handlers per messaggi asincroni (Fase 4) */
 static void handle_hit_result(HitResult *r)

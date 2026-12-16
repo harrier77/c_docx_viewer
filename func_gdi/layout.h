@@ -20,7 +20,7 @@
 #define PAGE_SHADOW_OFF     4
 
 /* Padding: valori legati tra loro, non cambiare uno senza gli altri. (validi per giustificazione 190, 18,6)*/
-#define LAYOUT_PADDING_X         143
+#define LAYOUT_PADDING_X_DEFAULT   143   /* valore default; runtime modificabile (Layout.padding_x) */
 #define LAYOUT_VISUAL_PADDING_X   1
 #define LAYOUT_VISUAL_MARGIN_Y     6
 /* Padding superiore valido SOLO per la finestra modale di anteprima. */
@@ -42,6 +42,7 @@ typedef struct Layout
     double view_scale;      /* px schermo per px di layout (GDI: 1.0; D2D: zoom) */
     double pan_rem_x;       /* resto frazionario del pan (px di layout) */
     double pan_rem_y;
+    int    padding_x;       /* padding orizzontale di layout (ex LAYOUT_PADDING_X, default 143) */
 } Layout;
 
 /* Vista indipendente usata dal disegno del documento.
@@ -66,6 +67,14 @@ Layout *layout_get(void);
 void layout_init(int cw, int ch);
 void layout_resize(int cw, int ch);
 void layout_set_zoom(double zoom);
+
+/* Padding orizzontale di layout (ex #define LAYOUT_PADDING_X): modificabile a
+ * runtime e condiviso da tutte le viste (Layout globale). La larghezza di
+ * layout passa da (page_w - LAYOUT_PADDING_X) a (page_w - padding_x). Dopo il
+ * setter il chiamante deve richiedere un re-render (layout_content_width()
+ * cambia) perch il documento sia riformattato col nuovo valore. */
+int  layout_get_padding_x(void);
+void layout_set_padding_x(int padding_x);
 
 /* Ancora il punto documento sotto il cursore e ricalcola scroll/posizione.
  * Tiene conto di scroll_x (pan orizzontale). */

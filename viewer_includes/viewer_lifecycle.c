@@ -26,7 +26,7 @@ static LRESULT viewer_on_create(HWND hwnd)
         tbab.nID = IDB_STD_SMALL_COLOR;
         SendMessage(g_toolbar, TB_ADDBITMAP, 0, (LPARAM)&tbab);
 
-        TBBUTTON tbb[5] = {0};
+        TBBUTTON tbb[6] = {0};
         tbb[0].iBitmap = STD_FILEOPEN;
         tbb[0].idCommand = IDM_TB_OPEN;
         tbb[0].fsState = TBSTATE_ENABLED;
@@ -50,7 +50,13 @@ static LRESULT viewer_on_create(HWND hwnd)
         tbb[4].idCommand = IDM_TB_EXIT;
         tbb[4].fsState = TBSTATE_ENABLED;
         tbb[4].fsStyle = BTNS_BUTTON;
-        SendMessage(g_toolbar, TB_ADDBUTTONS, 5, (LPARAM)tbb);
+        /* Bottoni "Layout" (padding X a runtime): icona standard riutilizzata
+         * (STD_PROPERTIES); l'utente lo riconosce dalla posizione (ultimo). */
+        tbb[5].iBitmap = STD_PROPERTIES;
+        tbb[5].idCommand = IDM_TB_LAYOUT;
+        tbb[5].fsState = TBSTATE_ENABLED;
+        tbb[5].fsStyle = BTNS_BUTTON;
+        SendMessage(g_toolbar, TB_ADDBUTTONS, 6, (LPARAM)tbb);
         SendMessage(g_toolbar, TB_AUTOSIZE, 0, 0);
         /* Imposta tooltip per i bottoni */
         SendMessage(g_toolbar, TB_SETMAXTEXTROWS, 0, 0);

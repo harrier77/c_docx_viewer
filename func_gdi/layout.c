@@ -13,7 +13,8 @@ static Layout g_layout = {
     0, 0,               /* scroll, scroll_x */
     0.0,                /* page_left_doc */
     1.0,                /* view_scale */
-    0.0, 0.0            /* pan_rem_x, pan_rem_y */
+    0.0, 0.0,           /* pan_rem_x, pan_rem_y */
+    LAYOUT_PADDING_X_DEFAULT  /* padding_x */
 };
 
 Layout *layout_get(void)
@@ -61,9 +62,19 @@ void layout_set_zoom(double zoom)
     g_layout.zoom = zoom;
 }
 
+int layout_get_padding_x(void)
+{
+    return g_layout.padding_x;
+}
+
+void layout_set_padding_x(int padding_x)
+{
+    g_layout.padding_x = padding_x;
+}
+
 int layout_content_width(void)
 {
-    int w = (int)((g_layout.page_w - LAYOUT_PADDING_X) * g_layout.zoom + 1.5);
+    int w = (int)((g_layout.page_w - g_layout.padding_x) * g_layout.zoom + 1.5);
     if (w < 1)
         w = 1;
     return w;

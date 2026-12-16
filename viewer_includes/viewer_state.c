@@ -114,6 +114,7 @@ static HWND      g_toolbar;
 #define IDM_TB_SAVE   4002
 #define IDM_TB_RELOAD 4003
 #define IDM_TB_EXIT   4004
+#define IDM_TB_LAYOUT 4005
 static FILE     *g_log_file = NULL;
 #if ENABLE_FILE_LOGGING
 static char      g_log_path[MAX_PATH];
