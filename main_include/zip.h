@@ -16,6 +16,6 @@ int zip_open(zip_arc *z, const void *data, size_t size);
  * *out_len is the uncompressed size. Returns 1 on success, 0 on failure.
  * Only STORE (0) and DEFLATE (8) are supported; entries are limited to 64 MB.
  */
-int zip_read(zip_arc *z, const char *name, char **out, size_t *out_len);
+int zip_read(const zip_arc *z, const char *name, char **out, size_t *out_len);
 
 #endif /* ZIP_H */

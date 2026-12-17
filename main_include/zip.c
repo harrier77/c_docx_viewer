@@ -45,7 +45,7 @@ static int find_eocd(const zip_arc *z, size_t *out)
     return 0;
 }
 
-int zip_read(zip_arc *z, const char *name, char **out, size_t *out_len)
+int zip_read(const zip_arc *z, const char *name, char **out, size_t *out_len)
 {
     size_t eocd, cdoff, pos, want;
     unsigned long entries, i;

@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include "htmlbuf.h"
+#include "zip.h"
 
 typedef struct wml_rel {
     char id[48];
@@ -58,11 +59,14 @@ int  wml_parse_page(const char *xml, size_t len, wml_page *pg);
 
 /*
  * Convert word/document.xml into HTML and append it to out.
- * rels/styles may be NULL. styles supplies w:jc inheritance for paragraphs
- * that do not set w:jc directly. *paragraphs is incremented for every
- * paragraph emitted. Returns 1 on success, 0 on allocation failure.
+ * rels/styles/zip may be NULL. styles supplies w:jc inheritance for paragraphs
+ * that do not set w:jc directly. zip, when present, is used to read the media
+ * entries referenced by drawings/picts and embed them as data: URIs.
+ * *paragraphs is incremented for every paragraph emitted. Returns 1 on
+ * success, 0 on allocation failure.
  */
 int wml_to_html(const char *xml, size_t len, const wml_rels *rels,
-                const wml_styles *styles, htmlbuf *out, int *paragraphs);
+                const wml_styles *styles, const zip_arc *zip,
+                htmlbuf *out, int *paragraphs);
 
 #endif /* WML_H */

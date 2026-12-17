@@ -375,6 +375,24 @@ static void d2d_draw_image(Renderer *r, void *native_bitmap, int src_w, int src_
     if (!mem)
         return;
     old = SelectObject(mem, (HBITMAP)native_bitmap);
+
+    /* La trasformazione di zoom vive solo nel render target D2D: le
+     * chiamate GDI sul DC di interop NON la ricevono. x,y,w,h arrivano in
+     * coordinate di layout (zoom 1.0), quindi vanno mappate a mano in
+     * coordinate device: senza questa conversione l'immagine resta 1:1 e
+     * ancorata alla posizione non scalata (corretta solo a zoom 100%). */
+    if (d->current_transform_valid) {
+        float sx = d->current_transform._11;
+        float sy = d->current_transform._22;
+        int nx = (int)floorf((float)x * sx + d->current_transform._31 + 0.5f);
+        int ny = (int)floorf((float)y * sy + d->current_transform._32 + 0.5f);
+        int nw = (int)floorf((float)w * sx + 0.5f);
+        int nh = (int)floorf((float)h * sy + 0.5f);
+        if (nw < 1) nw = 1;
+        if (nh < 1) nh = 1;
+        x = nx; y = ny; w = nw; h = nh;
+    }
+
     bf.BlendOp = AC_SRC_OVER;
     bf.BlendFlags = 0;
     bf.SourceConstantAlpha = 255;

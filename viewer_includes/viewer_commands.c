@@ -5,6 +5,10 @@
  * condivide tipi, macro e stato globale definiti nel file principale.
  */
 
+/* Modale bloccante per il padding orizzontale di layout (bottone toolbar
+ * "Layout"). Definita in viewer_layout_ui.c, incluso dopo questo modulo. */
+void show_layout_dialog(HWND owner);
+
 /* Il documento puo' essere salvato solo quando nessun indice di
  * paragrafo e' in uso e nessuna modifica e' in volo. */
 static int can_switch_document(void)

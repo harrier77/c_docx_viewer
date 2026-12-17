@@ -221,7 +221,7 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
         hb_puts(&hb, "</style></head><body>\n");
     }
 
-    if (!wml_to_html(xml, xml_len, &rels, &styles, &hb, &paragraphs)) {
+    if (!wml_to_html(xml, xml_len, &rels, &styles, &z, &hb, &paragraphs)) {
         set_error(out, "memoria esaurita durante la conversione");
         goto done;
     }

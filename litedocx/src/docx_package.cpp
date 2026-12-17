@@ -234,8 +234,16 @@ std::string resolve_zip_path(const std::string& base_dir, const std::string& tar
         return target.substr(1);
 
     std::string base = base_dir;
-    while(!base.empty() && base.back() != '/' && base.back() != '\\')
-        base.pop_back();
+    if(base.find_first_of("/\\") == std::string::npos)
+    {
+        // base_dir e' gia' una cartella (es. "word"): va usata come tale.
+        if(!base.empty())
+            base += '/';
+    } else
+    {
+        while(!base.empty() && base.back() != '/' && base.back() != '\\')
+            base.pop_back();
+    }
 
     std::string combined = base + target;
     for(char& c : combined)

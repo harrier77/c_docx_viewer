@@ -74,9 +74,6 @@ void show_document_preview(int para_index, int screen_y, int para_y,
                            int click_dx, int click_dy);
 void preview_follow_main(void);
 int g_preview_hwnd_open(void);
-/* Modale bloccante per il padding orizzontale di layout (bottone toolbar
- * "Layout"); dopo Applica richiama viewer_relayout_all per riformattare. */
-void show_layout_dialog(HWND owner);
 /* Entry point per re-render completo (usato da viewer_layout_ui.c dopo aver
  * cambiato il padding di layout). Definito in viewer_render.c (incluso prima). */
 void viewer_relayout_all(void);

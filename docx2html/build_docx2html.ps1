@@ -36,7 +36,7 @@ $sources = @(
     @{ src = (Join-Path $Here 'dh_api.c');          deps = @((Join-Path $Here 'docx2html_c.h'), (Join-Path $mi 'docx.h')) },
     @{ src = (Join-Path $mi 'docx.c');              deps = @((Join-Path $mi 'docx.h'), (Join-Path $mi 'htmlbuf.h'), (Join-Path $mi 'wml.h'), (Join-Path $mi 'zip.h'), (Join-Path $mi 'css.h')) },
     @{ src = (Join-Path $mi 'htmlbuf.c');           deps = @((Join-Path $mi 'htmlbuf.h'), (Join-Path $mi 'xmlbuf.h')) },
-    @{ src = (Join-Path $mi 'wml.c');               deps = @((Join-Path $mi 'wml.h'), (Join-Path $mi 'xmlbuf.h'), (Join-Path $mi 'htmlbuf.h')) },
+    @{ src = (Join-Path $mi 'wml.c');               deps = @((Join-Path $mi 'wml.h'), (Join-Path $mi 'xmlbuf.h'), (Join-Path $mi 'htmlbuf.h'), (Join-Path $mi 'zip.h')) },
     @{ src = (Join-Path $mi 'xmlbuf.c');            deps = @((Join-Path $mi 'xmlbuf.h')) },
     @{ src = (Join-Path $mi 'css.c');               deps = @((Join-Path $mi 'css.h')) },
     @{ src = (Join-Path $mi 'zip.c');               deps = @((Join-Path $mi 'zip.h'), (Join-Path $mi 'puff.h')) },
