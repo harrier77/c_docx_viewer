@@ -15,6 +15,14 @@ static void save_docx_file(const char *path)
         return;
     }
 
+    /* Un documento HTML non ha un pacchetto OOXML dietro: niente salvataggio DOCX. */
+    if (ld_is_html_doc(g_doc))
+    {
+        MessageBoxA(g_hwnd, "Il salvataggio e' disponibile solo per i documenti DOCX.",
+                    "d2dview - Salva", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
     /* Ottieni il word/document.xml completo e aggiornato dalla DLL.
      * Questo include la dichiarazione XML, il root <w:document> con tutti i
      * namespace, il <w:body> con tutti i paragrafi (inclusi gli eventuali
@@ -285,6 +293,97 @@ static void export_html_file(const char *path)
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY;
     if (!GetSaveFileNameA(&ofn))
         return;
+
+    /* Documento Markdown: esporta l'HTML generato dalla DLL. */
+    if (ld_is_html_doc(g_doc) == 2)
+    {
+        FILE *src = fopen(path, "rb");
+        char *md = NULL;
+        size_t md_len = 0;
+        int copied = 0;
+        if (src)
+        {
+            fseek(src, 0, SEEK_END);
+            long sz = ftell(src);
+            fseek(src, 0, SEEK_SET);
+            if (sz > 0)
+            {
+                md = malloc((size_t)sz);
+                if (md && fread(md, 1, (size_t)sz, src) == (size_t)sz) md_len = (size_t)sz;
+            }
+            fclose(src);
+        }
+        if (md)
+        {
+            char src_dir[MAX_PATH] = "";
+            const char *slash = strrchr(path, '\\');
+            const char *slash2 = strrchr(path, '/');
+            if (slash2 && (!slash || slash2 > slash)) slash = slash2;
+            if (slash)
+            {
+                size_t n = (size_t)(slash - path);
+                if (n >= sizeof(src_dir)) n = sizeof(src_dir) - 1;
+                memcpy(src_dir, path, n);
+                src_dir[n] = '\0';
+            }
+            char *html = ld_markdown_to_html(md, md_len, src_dir[0] ? src_dir : NULL);
+            free(md);
+            if (html)
+            {
+                FILE *dst = fopen(out_path, "wb");
+                if (dst)
+                {
+                    copied = fwrite(html, 1, strlen(html), dst) == strlen(html);
+                    fclose(dst);
+                }
+                ld_free_string(html);
+            }
+        }
+        if (!copied)
+        {
+            MessageBoxA(g_hwnd, "Impossibile scrivere il file HTML.",
+                        "d2dview - Esporta HTML", MB_OK | MB_ICONERROR);
+            return;
+        }
+        {
+            char msg[MAX_PATH + 80];
+            snprintf(msg, sizeof(msg), "HTML esportato:\n%s", out_path);
+            MessageBoxA(g_hwnd, msg, "d2dview - Esporta HTML", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+
+    /* Documento gia' HTML: l'esportazione e' una copia del file sorgente. */
+    if (ld_is_html_doc(g_doc) == 1)
+    {
+        FILE *src = fopen(path, "rb");
+        FILE *dst = src ? fopen(out_path, "wb") : NULL;
+        int copied = 0;
+        if (src && dst)
+        {
+            unsigned char buf[8192];
+            size_t n;
+            copied = 1;
+            while ((n = fread(buf, 1, sizeof(buf), src)) > 0)
+            {
+                if (fwrite(buf, 1, n, dst) != n) { copied = 0; break; }
+            }
+        }
+        if (src) fclose(src);
+        if (dst) fclose(dst);
+        if (!copied)
+        {
+            MessageBoxA(g_hwnd, "Impossibile scrivere il file HTML.",
+                        "d2dview - Esporta HTML", MB_OK | MB_ICONERROR);
+            return;
+        }
+        {
+            char msg[MAX_PATH + 80];
+            snprintf(msg, sizeof(msg), "HTML esportato:\n%s", out_path);
+            MessageBoxA(g_hwnd, msg, "d2dview - Esporta HTML", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
 
     errbuf[0] = '\0';
 

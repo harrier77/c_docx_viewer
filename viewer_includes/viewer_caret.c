@@ -319,6 +319,12 @@ int caret_begin_from_point(int doc_x, int doc_y)
             doc_x, doc_y, (void*)g_layout_cache,
             g_layout_cache ? g_layout_cache->valid : -1,
             g_doc_state, g_render_busy, g_load_active);
+    /* Caret inline solo per i DOCX: HTML/Markdown non hanno indici-paragrafo
+     * OOXML ne' ld_paragraph_get_text applicabile (torna NULL per id inventati). */
+    if (g_doc && ld_is_html_doc(g_doc) != 0) {
+        CLOG("[CARET] FAIL: documento HTML/Markdown, caret disattivo\n");
+        return 0;
+    }
     if (!g_doc || !g_layout_cache || !g_layout_cache->valid) {
         CLOG("[CARET] FAIL: no doc/layout cache (doc=%p cache=%p valid=%d)\n",
              (void*)g_doc, (void*)g_layout_cache,

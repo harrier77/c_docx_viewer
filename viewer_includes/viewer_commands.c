@@ -29,7 +29,7 @@ static void viewer_on_command(HWND hwnd, WPARAM wp)
         ofn.lStructSize = sizeof(ofn);
         ofn.hInstance = GetModuleHandle(NULL);
         ofn.hwndOwner = hwnd;
-        ofn.lpstrFilter = "Documenti DOCX (*.docx)\0*.docx\0Tutti i file (*.*)\0*.*\0";
+        ofn.lpstrFilter = "Documenti (*.docx;*.html;*.htm;*.md;*.markdown)\0*.docx;*.html;*.htm;*.md;*.markdown\0Documenti DOCX (*.docx)\0*.docx\0Documenti HTML (*.html;*.htm)\0*.html;*.htm\0Documenti Markdown (*.md;*.markdown)\0*.md;*.markdown\0Tutti i file (*.*)\0*.*\0";
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = sizeof(szFile);
         ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;

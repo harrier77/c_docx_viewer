@@ -458,6 +458,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (preview_try_escape_on_main_click())
             return 0;
 
+        /* HTML/Markdown: nessun caret inline ne' anteprima per ora. Il click
+         * e' costruito sugli indici-paragrafo OOXML (data-ld-paragraph-index),
+         * che questi documenti non hanno. */
+        if (g_doc && ld_is_html_doc(g_doc) != 0)
+            return 0;
+
         if (ctrl) {
             /* Ctrl+Click -> anteprima modale */
             caret_close();
@@ -545,6 +551,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         DLOG("[RDBLCLK] WM_RBUTTONDBLCLK received, g_doc=%p g_doc_state=%d\n", g_doc, g_doc_state);
         /* Il doppio click destro apre l'editor OOXML: chiude prima l'eventuale caret. */
         caret_close();
+        /* Editor OOXML solo per i DOCX: HTML/Markdown non hanno paragrafi OOXML. */
+        if (g_doc && ld_is_html_doc(g_doc) != 0) {
+            DLOG("[RDBLCLK] IGNORED: documento HTML/Markdown (editor OOXML solo per DOCX)\n");
+            return 0;
+        }
         if (g_doc && g_doc_state == DOC_STATE_IDLE) {
             int screen_x = (short)LOWORD(lp);
             int screen_y = (short)HIWORD(lp);

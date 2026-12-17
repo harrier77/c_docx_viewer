@@ -2,6 +2,10 @@ LIBRARY litedocx
 EXPORTS
     ld_open_file
     ld_open_memory
+    ld_open_html_file
+    ld_open_html_memory
+    ld_is_html_doc
+    ld_markdown_to_html
     ld_render
     ld_render_range
     ld_relayout_block

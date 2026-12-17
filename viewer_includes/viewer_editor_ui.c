@@ -498,6 +498,11 @@ void begin_paragraph_edit_at_index(int index)
         DLOG("[EDIT_UI] IGNORED: index=%d g_doc_state=%d (expected 0=IDLE)\n", index, g_doc_state);
         return;
     }
+    /* Editor OOXML solo per i DOCX. */
+    if (g_doc && ld_is_html_doc(g_doc) != 0) {
+        DLOG("[EDIT_UI] IGNORED: documento HTML/Markdown\n");
+        return;
+    }
 
     char *xml = NULL;
     int got = ld_paragraph_get_ooxml(g_doc, index, &xml);

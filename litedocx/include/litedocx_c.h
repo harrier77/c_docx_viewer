@@ -107,10 +107,26 @@ typedef struct ld_callbacks
                               int src_w, int src_h, int x, int y, int w, int h);
 } ld_callbacks;
 
-/* Open a .docx from disk or from a complete ZIP image in memory. */
+/* Open a .docx from disk or from a complete ZIP image in memory.
+ * ld_open_file/ld_open_memory sniff the content: a ZIP image goes through
+ * the DOCX pipeline, anything else is treated as an HTML document. */
 void* ld_open_file(const char* path, const ld_callbacks* cb, int viewport_width, int viewport_height);
 void* ld_open_memory(const void* data, size_t size, const ld_callbacks* cb, int viewport_width,
                      int viewport_height);
+
+/* Open an HTML document directly (no ZIP/OOXML pipeline). Relative image
+ * sources are resolved against base_dir ("" = current directory). */
+void* ld_open_html_file(const char* path, const ld_callbacks* cb, int viewport_width, int viewport_height);
+void* ld_open_html_memory(const void* data, size_t size, const char* base_dir, const ld_callbacks* cb,
+                          int viewport_width, int viewport_height);
+
+/* Document kind behind the handle: 0 = DOCX, 1 = HTML, 2 = Markdown
+ * (converted to HTML internally, no OOXML model behind it). */
+int ld_is_html_doc(void* doc);
+
+/* Convert a Markdown source to a complete HTML page (same conversion the
+ * .md open path applies internally). Caller frees with ld_free_string(). */
+char* ld_markdown_to_html(const char* md, size_t len, const char* base_dir);
 
 /* Layout for max_width; returns the natural width. */
 int ld_render(void* doc, int max_width);

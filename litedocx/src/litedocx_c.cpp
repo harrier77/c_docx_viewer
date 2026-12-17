@@ -17,6 +17,7 @@
 #include <render_item.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -430,6 +431,9 @@ namespace
     {
       public:
         litedocx::DocxModel* model = nullptr;
+        bool                 is_html = false; /* opened via the HTML pipeline: model is null */
+        bool                 is_markdown = false; /* Markdown input converted to HTML */
+        std::string          base_dir;         /* directory of the HTML file, for relative images */
         ld_callbacks         cb{};
         int                  viewport_w = 800;
         int                  viewport_h = 600;
@@ -616,6 +620,73 @@ namespace
         }
 
 
+        /* Resolve an image src to raw bytes: DOCX media first, then (HTML
+         * documents) a data: URI or a file path relative to base_dir. */
+        bool fetch_image_bytes(const std::string& src, std::vector<unsigned char>& out)
+        {
+            if(model)
+            {
+                auto mi = model->media.find(src);
+                if(mi == model->media.end())
+                {
+                    // Some documents reference "media/image1.png" directly.
+                    std::string alt = "word/" + src;
+                    mi              = model->media.find(alt);
+                }
+                if(mi != model->media.end())
+                {
+                    out = mi->second.data;
+                    return true;
+                }
+            }
+            if(src.rfind("data:", 0) == 0)
+            {
+                size_t comma = src.find(',');
+                if(comma == std::string::npos) return false;
+                if(src.find(";base64", 0) == std::string::npos ||
+                   src.find(";base64", 0) > comma) return false;
+                return base64_decode(src.substr(comma + 1), out);
+            }
+            if(src.rfind("http://", 0) == 0 || src.rfind("https://", 0) == 0)
+            {
+                return false; /* no network loading */
+            }
+            std::string path = src;
+            if(path.rfind("file:///", 0) == 0) path = path.substr(8);
+            else if(path.rfind("file://", 0) == 0) path = path.substr(7);
+            /* Strip query/fragment and a leading slash on drive-less paths. */
+            size_t cut = path.find_first_of("?#");
+            if(cut != std::string::npos) path.resize(cut);
+            if(path.size() > 1 && path[0] == '/' && path[2] == ':') path.erase(0, 1);
+            if(!base_dir.empty() && path.find(':') == std::string::npos)
+            {
+                path = base_dir + (base_dir.back() == '/' || base_dir.back() == '\\' ? "" : "/") + path;
+            }
+            for(char& c : path) if(c == '/') c = '\\';
+            return litedocx::read_file_bytes(path, out);
+        }
+
+        static bool base64_decode(const std::string& in, std::vector<unsigned char>& out)
+        {
+            static const std::string tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            out.clear();
+            int val = 0, valb = -8;
+            for(char c : in)
+            {
+                if(c == '=') break;
+                size_t p = tbl.find(c);
+                if(p == std::string::npos) continue;
+                val = (val << 6) | static_cast<int>(p);
+                valb += 6;
+                if(valb >= 0)
+                {
+                    out.push_back(static_cast<unsigned char>((val >> valb) & 0xFF));
+                    valb -= 8;
+                }
+            }
+            return !out.empty();
+        }
+
         CachedImage* get_image(const std::string& src, bool allow_load)
         {
             auto it = images.find(src);
@@ -623,30 +694,24 @@ namespace
             {
                 return it->second.get();
             }
-            if(!allow_load || !model)
+            if(!allow_load)
             {
                 return nullptr;
             }
 
-            auto mi = model->media.find(src);
-            if(mi == model->media.end())
+            std::vector<unsigned char> bytes;
+            if(!fetch_image_bytes(src, bytes))
             {
-                // Some documents reference "media/image1.png" directly.
-                std::string alt = "word/" + src;
-                mi              = model->media.find(alt);
-                if(mi == model->media.end())
-                {
-                    return nullptr;
-                }
+                return nullptr;
             }
 
             auto img = std::make_unique<CachedImage>();
             if(cb.load_image_data)
             {
-                img->host = cb.load_image_data(src.c_str(), mi->second.data.data(),
-                                               static_cast<int>(mi->second.data.size()));
+                img->host = cb.load_image_data(src.c_str(), bytes.data(),
+                                               static_cast<int>(bytes.size()));
             }
-            if(!wic_decode_image(wic, mi->second.data.data(), mi->second.data.size(), *img))
+            if(!wic_decode_image(wic, bytes.data(), bytes.size(), *img))
             {
                 if(!img->host)
                 {
@@ -1556,12 +1621,459 @@ static void extract_paragraph_ooxml(litedocx::DocxModel& model)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Markdown -> HTML (port of md_render.nim's internal fallback        */
+/* renderer: headings, paragraphs, lists, tables, quotes, code).     */
+/* ------------------------------------------------------------------ */
+
+static std::string md_trim(const std::string& s)
+{
+    size_t a = 0, b = s.size();
+    while(a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    while(b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+    return s.substr(a, b - a);
+}
+
+static bool md_starts(const std::string& s, const char* p)
+{
+    size_t n = std::strlen(p);
+    return s.size() >= n && s.compare(0, n, p) == 0;
+}
+
+static std::string md_escape(const std::string& s)
+{
+    std::string r;
+    r.reserve(s.size());
+    for(char c : s)
+    {
+        if(c == '&') r += "&amp;";
+        else if(c == '<') r += "&lt;";
+        else if(c == '>') r += "&gt;";
+        else r += c;
+    }
+    return r;
+}
+
+static bool md_trailing_break(const std::string& s)
+{
+    return s.size() >= 2 && s[s.size() - 1] == ' ' && s[s.size() - 2] == ' ';
+}
+
+static bool md_is_ordered_item(const std::string& t, size_t* content_at)
+{
+    size_t j = 0;
+    while(j < t.size() && t[j] >= '0' && t[j] <= '9') j++;
+    if(j == 0 || j + 1 >= t.size() || t[j] != '.' || t[j + 1] != ' ') return false;
+    if(content_at) *content_at = j + 2;
+    return true;
+}
+
+static bool md_starts_block(const std::string& t)
+{
+    return t.empty() || t[0] == '#' || md_starts(t, "```") || md_starts(t, "- ") ||
+           md_starts(t, "* ") || md_is_ordered_item(t, nullptr) || md_starts(t, "|") ||
+           md_starts(t, "> ") || t == "---" || t == "***" || t == "___";
+}
+
+static std::vector<std::string> md_split(const std::string& s, char sep)
+{
+    std::vector<std::string> out;
+    size_t start = 0;
+    while(true)
+    {
+        size_t p = s.find(sep, start);
+        if(p == std::string::npos) { out.push_back(s.substr(start)); break; }
+        out.push_back(s.substr(start, p - start));
+        start = p + 1;
+    }
+    return out;
+}
+
+static std::string md_render_inline(const std::string& s_in)
+{
+    /* 1) Protect code spans with placeholders (as md_render.nim does). */
+    std::string s = s_in;
+    std::vector<std::string> codes;
+    {
+        std::string out;
+        size_t pos = 0;
+        while(true)
+        {
+            size_t open = s.find('`', pos);
+            if(open == std::string::npos) { out += s.substr(pos); break; }
+            size_t close = s.find('`', open + 1);
+            if(close == std::string::npos) { out += s.substr(pos); break; }
+            out += s.substr(pos, open - pos);
+            char marker[32];
+            std::snprintf(marker, sizeof(marker), "\x01CODE%zu\x01", codes.size());
+            codes.push_back(s.substr(open + 1, close - open - 1));
+            out += marker;
+            pos = close + 1;
+        }
+        s = out;
+    }
+
+    /* Escape everything, then re-enable the markup we generate below:
+     * link text / URLs are taken from the escaped string. */
+    s = md_escape(s);
+
+    /* 2) Images and links. */
+    std::string out;
+    for(size_t pos = 0; pos < s.size();)
+    {
+        bool image = pos + 1 < s.size() && s[pos] == '!' && s[pos + 1] == '[';
+        if(image || s[pos] == '[')
+        {
+            size_t text_at = pos + (image ? 2 : 1);
+            size_t bracket = s.find(']', text_at);
+            if(bracket != std::string::npos && bracket + 1 < s.size() && s[bracket + 1] == '(')
+            {
+                size_t paren = s.find(')', bracket + 2);
+                if(paren != std::string::npos)
+                {
+                    std::string url = s.substr(bracket + 2, paren - bracket - 2);
+                    std::string text = s.substr(text_at, bracket - text_at);
+                    if(image) out += "<img src=\"" + url + "\" alt=\"" + text + "\">";
+                    else out += "<a href=\"" + url + "\">" + text + "</a>";
+                    pos = paren + 1;
+                    continue;
+                }
+            }
+        }
+        out += s[pos++];
+    }
+    s = out;
+
+    auto wrap_between = [](const std::string& in, const std::string& delim, const std::string& open,
+                           const std::string& close) {
+        std::vector<std::string> parts = md_split(in, '\0'); /* placeholder, replaced below */
+        (void)parts;
+        std::string r;
+        size_t pos = 0;
+        bool inside = false;
+        while(true)
+        {
+            size_t p = in.find(delim, pos);
+            if(p == std::string::npos) { r += in.substr(pos); break; }
+            r += in.substr(pos, p - pos);
+            r += inside ? close : open;
+            inside = !inside;
+            pos = p + delim.size();
+        }
+        return r;
+    };
+
+    /* 3) Bold, then italic, then strikethrough. */
+    s = wrap_between(s, "**", "<b>", "</b>");
+    s = wrap_between(s, "*", "<i>", "</i>");
+    s = wrap_between(s, "~~", "<s>", "</s>");
+
+    /* 4) Restore code spans. */
+    for(size_t i = 0; i < codes.size(); i++)
+    {
+        char marker[32];
+        std::snprintf(marker, sizeof(marker), "\x01CODE%zu\x01", i);
+        size_t p = s.find(marker);
+        if(p != std::string::npos)
+        {
+            s.replace(p, std::strlen(marker), "<code>" + md_escape(codes[i]) + "</code>");
+        }
+    }
+    return s;
+}
+
+static bool md_is_table_sep(const std::string& line)
+{
+    std::string s = md_trim(line);
+    if(s.empty() || (s[0] != '|' && s.back() != '|')) return false;
+    bool dash = false;
+    for(char c : s)
+    {
+        if(c == '-') dash = true;
+        else if(c != '|' && c != ':' && c != ' ') return false;
+    }
+    return dash;
+}
+
+static std::string md_table_row(const std::string& line, bool header)
+{
+    std::string s = md_trim(line);
+    if(!s.empty() && s[0] == '|') s.erase(0, 1);
+    if(!s.empty() && s.back() == '|') s.pop_back();
+    std::string r = "<tr>";
+    const char* tag = header ? "th" : "td";
+    for(const std::string& cell : md_split(s, '|'))
+    {
+        r += "<"; r += tag; r += ">";
+        r += md_render_inline(md_trim(cell)); /* md_render_inline escapes raw text itself */
+        r += "</"; r += tag; r += ">\n";
+    }
+    r += "</tr>\n";
+    return r;
+}
+
+static std::string md_to_html_body(const std::string& md)
+{
+    std::vector<std::string> lines;
+    {
+        std::string cur;
+        for(char c : md)
+        {
+            if(c == '\n') { if(!cur.empty() && cur.back() == '\r') cur.pop_back(); lines.push_back(cur); cur.clear(); }
+            else cur += c;
+        }
+        if(!cur.empty() || (!md.empty() && md.back() != '\n')) lines.push_back(cur);
+    }
+
+    std::string html;
+    bool in_code = false, in_list = false, in_item = false;
+    std::string list_type;
+    size_t i = 0;
+
+    auto close_list = [&]() {
+        if(!in_list) return;
+        if(in_item) { html += "</li>\n"; in_item = false; }
+        html += (list_type == "ul" ? "</ul>\n" : "</ol>\n");
+        in_list = false;
+        list_type.clear();
+    };
+
+    while(i < lines.size())
+    {
+        const std::string& line = lines[i];
+        std::string t = md_trim(line);
+
+        if(md_starts(line, "```") || md_starts(t, "```"))
+        {
+            close_list();
+            if(in_code) { html += "</code></pre>\n"; in_code = false; }
+            else { html += "<pre><code>"; in_code = true; }
+            i++;
+            continue;
+        }
+        if(in_code)
+        {
+            html += md_escape(line);
+            html += "\n";
+            i++;
+            continue;
+        }
+        if(in_item && !line.empty() && line[0] == ' ')
+        {
+            html += "<br>";
+            html += md_render_inline(t);
+            i++;
+            continue;
+        }
+        if(t.empty())
+        {
+            close_list();
+            i++;
+            continue;
+        }
+
+        /* Headings */
+        int level = 0;
+        if(md_starts(t, "###### ")) level = 6;
+        else if(md_starts(t, "##### ")) level = 5;
+        else if(md_starts(t, "#### ")) level = 4;
+        else if(md_starts(t, "### ")) level = 3;
+        else if(md_starts(t, "## ")) level = 2;
+        else if(md_starts(t, "# ")) level = 1;
+        if(level)
+        {
+            close_list();
+            std::string content = t.substr(static_cast<size_t>(level) + 1);
+            html += "<h" + std::to_string(level) + ">";
+            html += md_render_inline(md_trim(content));
+            i++;
+            if(md_trailing_break(line))
+            {
+                while(i < lines.size())
+                {
+                    std::string nt = md_trim(lines[i]);
+                    if(md_starts_block(nt)) break;
+                    html += "<br>";
+                    html += md_render_inline(nt);
+                    i++;
+                }
+            }
+            html += "</h" + std::to_string(level) + ">\n";
+            continue;
+        }
+
+        if(t == "---" || t == "***" || t == "___")
+        {
+            close_list();
+            html += "<hr>\n";
+            i++;
+            continue;
+        }
+
+        if(md_starts(t, "- ") || md_starts(t, "* "))
+        {
+            if(!in_list || list_type != "ul")
+            {
+                close_list();
+                html += "<ul>\n";
+                in_list = true;
+                list_type = "ul";
+            }
+            else if(in_item) html += "</li>\n";
+            html += "<li>";
+            html += md_render_inline(t.substr(2));
+            in_item = true;
+            i++;
+            continue;
+        }
+
+        size_t content_at = 0;
+        if(md_is_ordered_item(t, &content_at))
+        {
+            int num = 0;
+            for(size_t j = 0; j < content_at - 2 && j < t.size(); j++)
+                if(t[j] >= '0' && t[j] <= '9') num = num * 10 + (t[j] - '0');
+            if(!in_list || list_type != "ol")
+            {
+                close_list();
+                html += (num != 1) ? "<ol start=\"" + std::to_string(num) + "\">\n" : "<ol>\n";
+                in_list = true;
+                list_type = "ol";
+            }
+            else if(in_item) html += "</li>\n";
+            html += "<li>";
+            html += md_render_inline(t.substr(content_at));
+            in_item = true;
+            i++;
+            continue;
+        }
+
+        if(md_starts(t, "|"))
+        {
+            close_list();
+            std::vector<std::string> rows;
+            while(i < lines.size() && md_starts(md_trim(lines[i]), "|"))
+            {
+                rows.push_back(lines[i]);
+                i++;
+            }
+            if(rows.size() >= 2 && md_is_table_sep(rows[1]))
+            {
+                html += "<table>\n<thead>\n";
+                html += md_table_row(rows[0], true);
+                html += "</thead>\n<tbody>\n";
+                for(size_t j = 2; j < rows.size(); j++) html += md_table_row(rows[j], false);
+                html += "</tbody>\n</table>\n";
+            }
+            else
+            {
+                html += "<table>\n";
+                for(const std::string& row : rows) html += md_table_row(row, false);
+                html += "</table>\n";
+            }
+            continue;
+        }
+
+        close_list();
+
+        if(md_starts(t, "> "))
+        {
+            html += "<blockquote>\n";
+            bool first = true;
+            while(i < lines.size())
+            {
+                std::string nt = md_trim(lines[i]);
+                if(nt.empty() || !md_starts(nt, "> ")) break;
+                if(!first) html += md_trailing_break(lines[i - 1]) ? "<br>\n" : "\n";
+                html += md_render_inline(nt.substr(2));
+                html += "\n";
+                first = false;
+                i++;
+            }
+            html += "</blockquote>\n";
+            continue;
+        }
+
+        /* Paragraph: consecutive non-block lines. */
+        html += "<p>";
+        bool first = true;
+        while(i < lines.size())
+        {
+            std::string nt = md_trim(lines[i]);
+            if(!first && md_starts_block(nt)) break;
+            if(!first) html += md_trailing_break(lines[i - 1]) ? "<br>\n" : "\n";
+            html += md_render_inline(nt);
+            first = false;
+            i++;
+        }
+        html += "</p>\n";
+    }
+
+    if(in_code) html += "</code></pre>\n";
+    close_list();
+    return html;
+}
+
+/* Embedded stylesheet: md_render.nim's cssStr with CSS variables resolved
+ * (litehtml has no var()/dark-scheme support). */
+static const char* kMdCss =
+    "body{font-family:'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;line-height:1.6;"
+    "color:#1a1a1a;background:#ffffff;padding:32px;}"
+    "h1,h2,h3,h4,h5,h6{color:#111111;margin-top:24px;margin-bottom:16px;font-weight:bold;line-height:1.25;}"
+    "h1{font-size:2em;border-bottom:1px solid #d0d7de;padding-bottom:.3em;}"
+    "h2{font-size:1.5em;border-bottom:1px solid #d0d7de;padding-bottom:.3em;}"
+    "h3{font-size:1.25em;}h4{font-size:1em;}"
+    "p{margin-bottom:16px;text-align:justify;}"
+    "a{color:#0366d6;text-decoration:none;}a:hover{text-decoration:underline;}"
+    "ul,ol{margin-bottom:16px;padding-left:2em;}li{margin:.25em 0;}"
+    "code{font-family:Consolas,'Liberation Mono',monospace;font-size:85%;"
+    "background:#f4f4f4;color:#333333;padding:.2em .4em;}"
+    "pre{background:#f4f4f4;padding:16px;margin-bottom:16px;}"
+    "pre code{background:none;padding:0;font-size:85%;line-height:1.45;}"
+    "blockquote{margin:0 0 16px;padding:0 1em;border-left:.25em solid #d0d7de;"
+    "background:#f6f8fa;color:#8b949e;}"
+    "blockquote p{margin-bottom:0;}"
+    "table{border-collapse:collapse;width:100%;margin-bottom:16px;}"
+    "th,td{border:1px solid #d0d7de;padding:8px 12px;text-align:left;}"
+    "th{background:#f6f8fa;font-weight:bold;}"
+    "hr{border:none;border-top:1px solid #d0d7de;margin:24px 0;}"
+    "img{max-width:100%;}";
+
+static std::string markdown_to_full_html(const std::string& md, const std::string& base_dir)
+{
+    std::string extra_css;
+    if(!base_dir.empty())
+    {
+        std::vector<unsigned char> css;
+        std::string sep = (base_dir.back() == '/' || base_dir.back() == '\\') ? "" : "/";
+        if(litedocx::read_file_bytes(base_dir + sep + "stile.css", css))
+        {
+            extra_css.assign(reinterpret_cast<const char*>(css.data()), css.size());
+        }
+    }
+    std::string html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">";
+    html += "<style>";
+    html += kMdCss;
+    html += "</style>";
+    if(!extra_css.empty())
+    {
+        html += "<style>";
+        html += extra_css;
+        html += "</style>";
+    }
+    html += "</head><body>";
+    html += md_to_html_body(md);
+    html += "</body></html>";
+    return html;
+}
+
 void* open_impl(const void* data, size_t size, const std::string& file_name, const ld_callbacks* cb,
-                    int viewport_width, int viewport_height)
+                    int viewport_width, int viewport_height, bool html = false,
+                    const std::string& base_dir = "", bool markdown = false)
 {
     if(!data || size == 0)
     {
-        set_error("dati DOCX vuoti");
+        set_error("dati vuoti");
         return nullptr;
     }
 
@@ -1609,6 +2121,44 @@ void* open_impl(const void* data, size_t size, const std::string& file_name, con
 
         try
         {
+            if(html)
+            {
+                /* HTML pipeline: litehtml parses the document itself (gumbo);
+                 * no ZIP package, no OOXML model behind it. Markdown input is
+                 * converted to a full HTML page first (md_render.nim port). */
+                container->is_html = true;
+                container->is_markdown = markdown;
+                container->base_dir = base_dir;
+                std::string html_text;
+                if(markdown)
+                {
+                    html_text = markdown_to_full_html(
+                        std::string(static_cast<const char*>(data), size), base_dir);
+                }
+                else
+                {
+                    html_text.assign(static_cast<const char*>(data), size);
+                }
+                litehtml::estring html_str(html_text);
+                litehtml::document::ptr doc = litehtml::document::createFromString(html_str, container);
+                if(!doc)
+                {
+                    set_error("apertura HTML fallita");
+                    if(container->wic) container->wic->Release();
+                    delete container;
+                    if(h->com_initialized) CoUninitialize();
+                    delete h;
+                    return nullptr;
+                }
+                h->doc    = doc;
+                h->page_w = container->viewport_w;
+                h->page_h = container->viewport_h;
+                h->m_page_height_px = container->viewport_h;
+                container->doc = doc;
+                set_error("");
+                return h;
+            }
+
             auto model = std::make_unique<litedocx::DocxModel>();
             std::string err;
             if(!litedocx::load_docx_package(data, size, file_name, *model, err))
@@ -1692,25 +2242,101 @@ void* open_impl(const void* data, size_t size, const std::string& file_name, con
 
 extern "C" {
 
+/* A ZIP image (PK\x03\x04) is a DOCX package; anything else is HTML. */
+static bool looks_like_zip(const void* data, size_t size)
+{
+    const unsigned char* p = static_cast<const unsigned char*>(data);
+    return data && size >= 4 && p[0] == 'P' && p[1] == 'K' && p[2] == 3 && p[3] == 4;
+}
+
+static std::string dir_of(const std::string& path)
+{
+    size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
 void* ld_open_file(const char* path, const ld_callbacks* cb, int viewport_width, int viewport_height)
 {
     if(!path || !path[0])
     {
-        set_error("percorso DOCX vuoto");
+        set_error("percorso vuoto");
         return nullptr;
     }
     std::vector<unsigned char> data;
     if(!litedocx::read_file_bytes(path, data))
     {
-        set_error("impossibile leggere il file DOCX");
+        set_error("impossibile leggere il file");
         return nullptr;
+    }
+    if(!looks_like_zip(data.data(), data.size()))
+    {
+        std::string lower_path = path;
+        for(char& c : lower_path) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        bool markdown = lower_path.size() >= 3 &&
+                        (lower_path.compare(lower_path.size() - 3, 3, ".md") == 0 ||
+                         (lower_path.size() >= 9 &&
+                          lower_path.compare(lower_path.size() - 9, 9, ".markdown") == 0));
+        return open_impl(data.data(), data.size(), litedocx::base_name(path), cb,
+                         viewport_width, viewport_height, true, dir_of(path), markdown);
     }
     return open_impl(data.data(), data.size(), litedocx::base_name(path), cb, viewport_width, viewport_height);
 }
 
 void* ld_open_memory(const void* data, size_t size, const ld_callbacks* cb, int viewport_width, int viewport_height)
 {
+    if(!looks_like_zip(data, size))
+    {
+        /* No filename to sniff: HTML if it looks like markup, Markdown otherwise. */
+        std::string head;
+        if(data && size) head.assign(static_cast<const char*>(data), size < 512 ? size : 512);
+        for(char& c : head) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        bool markdown = head.find("<html") == std::string::npos &&
+                        head.find("<!doctype") == std::string::npos &&
+                        head.find("<body") == std::string::npos;
+        return open_impl(data, size, "", cb, viewport_width, viewport_height, true, "", markdown);
+    }
     return open_impl(data, size, "", cb, viewport_width, viewport_height);
+}
+
+void* ld_open_html_file(const char* path, const ld_callbacks* cb, int viewport_width, int viewport_height)
+{
+    if(!path || !path[0])
+    {
+        set_error("percorso HTML vuoto");
+        return nullptr;
+    }
+    std::vector<unsigned char> data;
+    if(!litedocx::read_file_bytes(path, data))
+    {
+        set_error("impossibile leggere il file HTML");
+        return nullptr;
+    }
+    return open_impl(data.data(), data.size(), litedocx::base_name(path), cb,
+                     viewport_width, viewport_height, true, dir_of(path));
+}
+
+void* ld_open_html_memory(const void* data, size_t size, const char* base_dir, const ld_callbacks* cb,
+                          int viewport_width, int viewport_height)
+{
+    return open_impl(data, size, "", cb, viewport_width, viewport_height, true,
+                     base_dir ? base_dir : "");
+}
+
+int ld_is_html_doc(void* doc)
+{
+    auto* h = static_cast<ld_doc*>(doc);
+    if(!h || !h->container || !h->container->is_html) return 0;
+    return h->container->is_markdown ? 2 : 1;
+}
+
+char* ld_markdown_to_html(const char* md, size_t len, const char* base_dir)
+{
+    if(!md) return nullptr;
+    std::string html = markdown_to_full_html(std::string(md, len), base_dir ? base_dir : "");
+    char* out = static_cast<char*>(std::malloc(html.size() + 1));
+    if(!out) return nullptr;
+    std::memcpy(out, html.c_str(), html.size() + 1);
+    return out;
 }
 
 int ld_render(void* doc, int max_width)
