@@ -136,12 +136,32 @@ void wml_free_styles(wml_styles *st)
     st->doc_jc[0] = 0;
     st->doc_font[0] = 0;
     st->doc_size_half = 0;
+    st->doc_color[0] = 0;
     wml_para_fmt_init(&st->doc_fmt);
 }
 
+/* Legge w:val di <w:color> se composto da esattamente 6 cifre esadecimali. */
+static int parse_hex_color(const xtok *t, char out[7])
+{
+    char val[16];
+    int k;
+
+    if (!xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val)) ||
+        strlen(val) != 6)
+        return 0;
+    for (k = 0; k < 6; k++) {
+        char ch = val[k];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+              (ch >= 'A' && ch <= 'F')))
+            return 0;
+    }
+    strcpy(out, val);
+    return 1;
+}
+
 /* Legge word/styles.xml e tiene cio' che serve all'HTML: w:jc, w:spacing,
- * w:ind e w:sz di ogni stile, la catena w:basedOn, lo stile predefinito
- * e i valori di w:docDefaults. Gli altri aspetti degli stili sono ignorati. */
+ * w:ind, w:sz e w:color di ogni stile, la catena w:basedOn, lo stile
+ * predefinito e i valori di w:docDefaults. Gli altri aspetti sono ignorati. */
 int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
 {
     xscan s;
@@ -159,6 +179,7 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
     st->doc_jc[0] = 0;
     st->doc_font[0] = 0;
     st->doc_size_half = 0;
+    st->doc_color[0] = 0;
     wml_para_fmt_init(&st->doc_fmt);
 
     xs_init(&s, xml, len);
@@ -223,6 +244,16 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                         st->items[idx].size_half = sz;
                     else if (!rpr_style)
                         st->doc_size_half = sz;
+                }
+                continue;
+            }
+            if (in_rpr && xname_is_w(&t, "color")) {
+                char hex[7];
+                if (parse_hex_color(&t, hex)) {
+                    if (rpr_style && idx >= 0)
+                        strcpy(st->items[idx].color, hex);
+                    else if (!rpr_style)
+                        strcpy(st->doc_color, hex);
                 }
                 continue;
             }
@@ -364,6 +395,28 @@ static int resolve_size_half(const wml_styles *st, const char *style_id,
         idx = style_find(st, st->items[idx].based_on);
     }
     return allow_default ? st->doc_size_half : 0;
+}
+
+/* Risolve w:color (6 cifre hex) di uno stile seguendo la catena w:basedOn. */
+static const char *resolve_color(const wml_styles *st, const char *style_id,
+                                 int allow_default)
+{
+    int idx, hops = 0;
+
+    if (!st)
+        return NULL;
+    idx = (style_id && style_id[0]) ? style_find(st, style_id) : -1;
+    if (idx < 0) {
+        if (!allow_default)
+            return NULL;
+        idx = st->def_idx;
+    }
+    while (idx >= 0 && hops++ < 16) {
+        if (st->items[idx].color[0])
+            return st->items[idx].color;
+        idx = style_find(st, st->items[idx].based_on);
+    }
+    return (allow_default && st->doc_color[0]) ? st->doc_color : NULL;
 }
 
 /* Valore OOXML di w:jc -> text-align CSS. NULL se non riconosciuto. */
@@ -520,6 +573,7 @@ static void emit_para_style(wml_ctx *c)
     const wml_styles *st = c->styles;
     const char *align = resolve_jc(c);
     int size_half = resolve_size_half(st, c->style_id, 1);
+    const char *color = resolve_color(st, c->style_id, 1);
     char css[320];
     size_t n = 0;
     int idx = -1, hops = 0;
@@ -540,6 +594,8 @@ static void emit_para_style(wml_ctx *c)
     if (size_half > 0)
         n += (size_t)snprintf(css + n, sizeof(css) - n, "font-size:%.2fpx;",
                               size_half * 2.0 / 3.0);
+    if (color)
+        n += (size_t)snprintf(css + n, sizeof(css) - n, "color:#%s;", color);
     if (align)
         n += (size_t)snprintf(css + n, sizeof(css) - n, "text-align:%s;", align);
     if (f.before >= 0)
@@ -1313,20 +1369,10 @@ static void handle_tag(wml_ctx *c, const xtok *t)
             return;
         }
         if (xname_is_w(t, "color") && !t->closing) {
-            char val[16];
-            if (xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val)) &&
-                strlen(val) == 6) {
-                int ok = 1, k;
-                for (k = 0; k < 6; k++) {
-                    char ch = val[k];
-                    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
-                          (ch >= 'A' && ch <= 'F')))
-                        ok = 0;
-                }
-                if (ok) {
-                    strcpy(c->color, val);
-                    c->color_on = 1;
-                }
+            char hex[7];
+            if (parse_hex_color(t, hex)) {
+                strcpy(c->color, hex);
+                c->color_on = 1;
             }
             return;
         }

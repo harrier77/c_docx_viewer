@@ -43,6 +43,7 @@ typedef struct wml_style {
     char jc[16];        /* w:jc w:val dentro w:pPr, "" se assente */
     char font[64];      /* w:rFonts (ascii/hAnsi/cs) dello stile, "" se assente */
     int  size_half;     /* w:sz in half points, 0 se assente */
+    char color[7];      /* w:color w:val (6 cifre hex), "" se assente */
     wml_para_fmt fmt;   /* w:spacing/w:ind dentro w:pPr */
 } wml_style;
 
@@ -53,6 +54,7 @@ typedef struct wml_styles {
     char       doc_jc[16]; /* w:jc di w:docDefaults/w:pPrDefault/w:pPr, "" se assente */
     char       doc_font[64]; /* font predefinito effettivo, "" se assente */
     int        doc_size_half; /* w:sz di w:docDefaults/w:rPrDefault, 0 se assente */
+    char       doc_color[7]; /* w:color w:val di w:docDefaults/w:rPrDefault, "" se assente */
     wml_para_fmt doc_fmt;  /* w:spacing/w:ind di w:docDefaults/w:pPrDefault */
 } wml_styles;
 
