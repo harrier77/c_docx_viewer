@@ -147,6 +147,8 @@ int docx_mem_to_html(const void *buf, size_t size, const docx_html_opts *opts,
     styles.def_idx = -1;
     styles.doc_jc[0] = 0;
     styles.doc_font[0] = 0;
+    styles.doc_size_half = 0;
+    wml_para_fmt_init(&styles.doc_fmt);
     hb_init(&hb);
 
     full = o->full_document ? 1 : 0;

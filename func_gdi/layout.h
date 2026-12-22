@@ -19,8 +19,8 @@
 #define PAGE_PREVIEW_TOP_GAP 1
 #define PAGE_SHADOW_OFF     4
 
-/* Padding: valori legati tra loro, non cambiare uno senza gli altri. (validi per giustificazione 190, 18,6)*/
-#define LAYOUT_PADDING_X_DEFAULT   143   /* valore default; runtime modificabile (Layout.padding_x) */
+/* Padding: valori legati tra loro, non cambiare uno senza gli altri. (es: 190, 18,6)*/
+#define LAYOUT_PADDING_X_DEFAULT   200   /* default; runtime adjust possible (Layout.padding_x) */
 #define LAYOUT_VISUAL_PADDING_X   1
 #define LAYOUT_VISUAL_MARGIN_Y     6
 /* Padding superiore valido SOLO per la finestra modale di anteprima. */

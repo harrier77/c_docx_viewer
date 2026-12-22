@@ -51,11 +51,72 @@ static FontCacheEntry *font_cache_add(const char *family, int size, int bold,
     return e;
 }
 
+/* litehtml passes the whole CSS font-family list ("Times New Roman,Segoe UI,
+ * Arial,sans-serif") as descr.family. DirectWrite/CreateTextFormat does not
+ * understand lists: a non-existent family silently falls back to a default
+ * sans. Resolve the list to the first candidate actually installed. */
+static const char *font_generic_map(const char *name)
+{
+    if (!strcmp(name, "serif")) return "Times New Roman";
+    if (!strcmp(name, "sans-serif") || !strcmp(name, "system-ui")) return "Arial";
+    if (!strcmp(name, "monospace")) return "Consolas";
+    if (!strcmp(name, "cursive")) return "Comic Sans MS";
+    if (!strcmp(name, "fantasy")) return "Segoe UI";
+    return name;
+}
+
+static int font_family_exists(const char *name)
+{
+    WCHAR *wname = u8_to_w(name);
+    IDWriteFontCollection *collection = NULL;
+    UINT32 idx = 0;
+    BOOL exists = FALSE;
+    int ok = 0;
+    if (!wname || !g_dwrite_factory) { free(wname); return 0; }
+    if (SUCCEEDED(IDWriteFactory_GetSystemFontCollection(g_dwrite_factory, &collection, FALSE)) && collection) {
+        ok = SUCCEEDED(IDWriteFontCollection_FindFamilyName(collection, wname, &idx, &exists)) && exists;
+        IDWriteFontCollection_Release(collection);
+    }
+    free(wname);
+    return ok;
+}
+
+static void resolve_font_family(const char *fam, char *out, size_t out_size)
+{
+    char buf[256];
+    lstrcpynA(buf, fam && fam[0] ? fam : "Aptos", sizeof(buf));
+    char *p = buf;
+    while (p && *p) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        /* trim spaces and quotes */
+        while (*p == ' ' || *p == '\t' || *p == '"' || *p == '\'') p++;
+        char *end = p + strlen(p);
+        while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '"' || end[-1] == '\'')) *--end = '\0';
+        if (*p) {
+            const char *candidate = font_generic_map(p);
+            if (font_family_exists(candidate)) {
+                lstrcpynA(out, candidate, (int)out_size);
+                return;
+            }
+            /* Remember the first candidate as a fallback if none is installed. */
+            static char first_fallback[128];
+            /* (single-threaded font creation on the worker; safe) */
+            if (p == buf || out[0] == '\0') lstrcpynA(first_fallback, candidate, sizeof(first_fallback));
+            if (out[0] == '\0') lstrcpynA(out, first_fallback, (int)out_size);
+        }
+        p = comma ? comma + 1 : NULL;
+    }
+    if (!out[0]) lstrcpynA(out, "Aptos", (int)out_size);
+}
+
 static void *cb_create_font(const char *fam, int size, int bold, int italic,
                             int underline, int strike, lh_font_metrics *fm)
 {
     WCHAR *wfam = NULL;
-    const char *family = fam && fam[0] ? fam : "Aptos";
+    char resolved_family[128] = "";
+    resolve_font_family(fam, resolved_family, sizeof(resolved_family));
+    const char *family = resolved_family;
     IDWriteTextFormat *format = NULL;
     DWRITE_FONT_METRICS metrics;
     HRESULT hr;

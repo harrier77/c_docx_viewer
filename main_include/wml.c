@@ -59,6 +59,70 @@ static const char *rel_lookup(const wml_rels *rels, const char *id)
     return NULL;
 }
 
+/* ------------------- formattazione paragrafo (OOXML) ------------------- */
+
+void wml_para_fmt_init(wml_para_fmt *f)
+{
+    if (!f)
+        return;
+    f->before = f->after = f->line = -1;
+    f->left = f->right = f->first = f->hanging = -1;
+    f->line_rule[0] = 0;
+}
+
+static int attr_int(const xtok *t, const char *name, int *out)
+{
+    char v[24];
+
+    if (!xattr(t->attrs, t->attrs_len, name, v, sizeof(v)))
+        return 0;
+    *out = atoi(v);
+    return 1;
+}
+
+static void parse_spacing(const xtok *t, wml_para_fmt *f)
+{
+    char v[12];
+
+    attr_int(t, "w:before", &f->before);
+    attr_int(t, "w:after", &f->after);
+    attr_int(t, "w:line", &f->line);
+    if (xattr(t->attrs, t->attrs_len, "w:lineRule", v, sizeof(v)))
+        snprintf(f->line_rule, sizeof(f->line_rule), "%s", v);
+}
+
+static void parse_ind(const xtok *t, wml_para_fmt *f)
+{
+    char v[24];
+
+    if (xattr(t->attrs, t->attrs_len, "w:left", v, sizeof(v)) ||
+        xattr(t->attrs, t->attrs_len, "w:start", v, sizeof(v)))
+        f->left = atoi(v);
+    if (xattr(t->attrs, t->attrs_len, "w:right", v, sizeof(v)) ||
+        xattr(t->attrs, t->attrs_len, "w:end", v, sizeof(v)))
+        f->right = atoi(v);
+    attr_int(t, "w:firstLine", &f->first);
+    attr_int(t, "w:hanging", &f->hanging);
+}
+
+/* Completa dst con i valori di src non ancora impostati (ereditarieta'). */
+static void fmt_merge(wml_para_fmt *dst, const wml_para_fmt *src)
+{
+    if (dst->before < 0) dst->before = src->before;
+    if (dst->after < 0)  dst->after = src->after;
+    if (dst->line < 0)   dst->line = src->line;
+    if (!dst->line_rule[0])
+        snprintf(dst->line_rule, sizeof(dst->line_rule), "%s", src->line_rule);
+    if (dst->left < 0)    dst->left = src->left;
+    if (dst->right < 0)   dst->right = src->right;
+    /* firstLine e hanging sono la stessa proprieta' (rientro speciale):
+     * vince la sorgente piu' vicina che ne definisce almeno uno. */
+    if (dst->first < 0 && dst->hanging < 0) {
+        dst->first = src->first;
+        dst->hanging = src->hanging;
+    }
+}
+
 /* --------------------------- stili (w:jc) --------------------------- */
 
 void wml_free_styles(wml_styles *st)
@@ -71,11 +135,13 @@ void wml_free_styles(wml_styles *st)
     st->def_idx = -1;
     st->doc_jc[0] = 0;
     st->doc_font[0] = 0;
+    st->doc_size_half = 0;
+    wml_para_fmt_init(&st->doc_fmt);
 }
 
-/* Legge word/styles.xml e tiene solo cio' che serve per l'allineamento:
- * w:jc di ogni stile paragrafo, la catena w:basedOn, lo stile predefinito
- * e il w:jc di w:docDefaults. Gli altri aspetti degli stili sono ignorati. */
+/* Legge word/styles.xml e tiene cio' che serve all'HTML: w:jc, w:spacing,
+ * w:ind e w:sz di ogni stile, la catena w:basedOn, lo stile predefinito
+ * e i valori di w:docDefaults. Gli altri aspetti degli stili sono ignorati. */
 int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
 {
     xscan s;
@@ -92,6 +158,8 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
     st->def_idx = -1;
     st->doc_jc[0] = 0;
     st->doc_font[0] = 0;
+    st->doc_size_half = 0;
+    wml_para_fmt_init(&st->doc_fmt);
 
     xs_init(&s, xml, len);
     while (xs_next(&s, &t)) {
@@ -118,6 +186,14 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                 snprintf(st->doc_jc, sizeof(st->doc_jc), "%s", v);
                 continue;
             }
+            if (in_ppr && xname_is_w(&t, "spacing")) {
+                parse_spacing(&t, &st->doc_fmt);
+                continue;
+            }
+            if (in_ppr && xname_is_w(&t, "ind")) {
+                parse_ind(&t, &st->doc_fmt);
+                continue;
+            }
             if ((in_doc || in_style) && xname_is_w(&t, "rPr")) {
                 if (!t.self_closing) {
                     in_rpr = 1;
@@ -139,6 +215,17 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                 }
                 continue;
             }
+            if (in_rpr && xname_is_w(&t, "sz")) {
+                char v[16];
+                if (xattr(t.attrs, t.attrs_len, "w:val", v, sizeof(v))) {
+                    int sz = atoi(v);
+                    if (rpr_style && idx >= 0)
+                        st->items[idx].size_half = sz;
+                    else if (!rpr_style)
+                        st->doc_size_half = sz;
+                }
+                continue;
+            }
             if (xname_is_w(&t, "style")) {
                 char id[64], dflt[8], type[24];
                 idx = -1;
@@ -152,6 +239,7 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                     st->items = np;
                     idx = st->count++;
                     memset(&st->items[idx], 0, sizeof(wml_style));
+                    wml_para_fmt_init(&st->items[idx].fmt);
                     snprintf(st->items[idx].id, sizeof(st->items[idx].id), "%s", id);
                     /* Solo lo stile predefinito di tipo paragrafo: il file
                      * contiene anche default per carattere, tabella, lista. */
@@ -183,6 +271,14 @@ int wml_parse_styles(const char *xml, size_t len, wml_styles *st)
                         strcpy(v, "left");
                     snprintf(st->items[idx].jc, sizeof(st->items[idx].jc), "%s", v);
                 }
+                continue;
+            }
+            if (in_style && style_ppr && idx >= 0 && xname_is_w(&t, "spacing")) {
+                parse_spacing(&t, &st->items[idx].fmt);
+                continue;
+            }
+            if (in_style && style_ppr && idx >= 0 && xname_is_w(&t, "ind")) {
+                parse_ind(&t, &st->items[idx].fmt);
                 continue;
             }
             continue;
@@ -244,6 +340,32 @@ static int style_find(const wml_styles *st, const char *id)
     return -1;
 }
 
+/* Risolve w:sz (half points) di uno stile seguendo la catena w:basedOn.
+ * Per gli stili di paragrafo, se lo stile non esiste o non definisce w:sz,
+ * si ricade sullo stile predefinito e poi su w:docDefaults. Per gli stili di
+ * carattere (allow_default = 0) l'assenza di w:sz significa ereditare dal
+ * paragrafo, quindi si ritorna 0. */
+static int resolve_size_half(const wml_styles *st, const char *style_id,
+                              int allow_default)
+{
+    int idx, hops = 0;
+
+    if (!st)
+        return 0;
+    idx = (style_id && style_id[0]) ? style_find(st, style_id) : -1;
+    if (idx < 0) {
+        if (!allow_default)
+            return 0;
+        idx = st->def_idx;
+    }
+    while (idx >= 0 && hops++ < 16) {
+        if (st->items[idx].size_half > 0)
+            return st->items[idx].size_half;
+        idx = style_find(st, st->items[idx].based_on);
+    }
+    return allow_default ? st->doc_size_half : 0;
+}
+
 /* Valore OOXML di w:jc -> text-align CSS. NULL se non riconosciuto. */
 static const char *jc_to_css(const char *jc)
 {
@@ -263,6 +385,14 @@ static const char *jc_to_css(const char *jc)
 
 /* --------------------------- converter --------------------------- */
 
+typedef struct {
+    int block;      /* fuori da w:p: il div ha senso, inline no */
+    int div_open;   /* <div> gia' emesso a <w:sdtContent> */
+    int in_pr;      /* dentro w:sdtPr */
+    char tag[64];
+    char alias[64];
+} wml_sdt_frame;
+
 typedef struct wml_ctx {
     htmlbuf *out;
     const wml_rels *rels;
@@ -279,6 +409,8 @@ typedef struct wml_ctx {
     int heading;        /* 0 = <p>, 1..6 = <hN> */
     char jc[16];        /* w:jc diretto del paragrafo, "" se assente */
     char style_id[64];  /* w:pStyle del paragrafo, "" se assente */
+    char rstyle[64];    /* w:rStyle del run, "" se assente */
+    wml_para_fmt fmt;   /* w:spacing/w:ind diretti del paragrafo */
     int in_tbl;           /* inside a table */
     int in_tr;            /* inside a table row */
     int in_tc;            /* inside a table cell */
@@ -297,6 +429,8 @@ typedef struct wml_ctx {
     int bold, italic, underline;
     int color_on;
     char color[7];
+    int bg_on;          /* evidenziazione/sfondo del run */
+    char bg[7];
     int size_half;      /* w:sz: half points */
 
     int ppr;            /* inside w:pPr */
@@ -307,6 +441,12 @@ typedef struct wml_ctx {
     int link_open;
 
     int err;
+
+    /* w:sdt (rich-text content control): per gli SDT block-level il
+     * contenuto e' racchiuso in <div class="<tag>" id="<alias>">,
+     * con tag/alias letti da w:sdtPr (w:tag / w:alias @w:val). */
+    wml_sdt_frame sdt[16];
+    int sdt_depth;
 } wml_ctx;
 
 static int truthy(const xtok *t)
@@ -358,15 +498,75 @@ static const char *resolve_jc(const wml_ctx *c)
     return jc_to_css(jc);
 }
 
-/* Accoda l'attributo style="text-align:..." se il paragrafo ha un
- * allineamento esplicito; se non c'e' nessun w:jc, nulla viene emesso
- * e l'output resta identico ai documenti senza giustificazione. */
-static void emit_align(wml_ctx *c)
+/* Accoda una dichiarazione CSS da un valore in twips: 15 twips = 1 px. */
+static void css_twips(char *buf, size_t cap, size_t *n, const char *prop, int tw)
 {
-    const char *css = resolve_jc(c);
+    if (tw % 15 == 0)
+        *n += (size_t)snprintf(buf + *n, cap - *n, "%s:%dpx;", prop, tw / 15);
+    else
+        *n += (size_t)snprintf(buf + *n, cap - *n, "%s:%.2fpx;", prop, tw / 15.0);
+}
 
-    if (css)
-        hb_printf(c->out, " style=\"text-align:%s\"", css);
+/* Accoda l'attributo style="..." con font-size, allineamento e margini/
+ * rientri risolti secondo le regole di Word: proprieta' dirette > stile del
+ * paragrafo (catena w:basedOn) > stile predefinito > w:docDefaults.
+ * La font-size viene emessa solo per gli stili presenti nel documento, cosi'
+ * gli stili di styles.xml non utilizzati non entrano nell'HTML generato.
+ * Se il paragrafo non ha nulla da dichiarare non viene emesso alcun
+ * attributo e il CSS predefinito resta invariato. */
+static void emit_para_style(wml_ctx *c)
+{
+    wml_para_fmt f;
+    const wml_styles *st = c->styles;
+    const char *align = resolve_jc(c);
+    int size_half = resolve_size_half(st, c->style_id, 1);
+    char css[320];
+    size_t n = 0;
+    int idx = -1, hops = 0;
+
+    f = c->fmt;
+    if (st) {
+        idx = style_find(st, c->style_id);
+        if (idx < 0)
+            idx = st->def_idx;
+        while (idx >= 0 && hops++ < 16) {
+            fmt_merge(&f, &st->items[idx].fmt);
+            idx = style_find(st, st->items[idx].based_on);
+        }
+        fmt_merge(&f, &st->doc_fmt);
+    }
+
+    css[0] = 0;
+    if (size_half > 0)
+        n += (size_t)snprintf(css + n, sizeof(css) - n, "font-size:%.2fpx;",
+                              size_half * 2.0 / 3.0);
+    if (align)
+        n += (size_t)snprintf(css + n, sizeof(css) - n, "text-align:%s;", align);
+    if (f.before >= 0)
+        css_twips(css, sizeof(css), &n, "margin-top", f.before);
+    if (f.after >= 0)
+        css_twips(css, sizeof(css), &n, "margin-bottom", f.after);
+    if (f.left >= 0)
+        css_twips(css, sizeof(css), &n, "margin-left", f.left);
+    if (f.right >= 0)
+        css_twips(css, sizeof(css), &n, "margin-right", f.right);
+    if (f.hanging >= 0)
+        css_twips(css, sizeof(css), &n, "text-indent", -f.hanging);
+    else if (f.first >= 0)
+        css_twips(css, sizeof(css), &n, "text-indent", f.first);
+    if (f.line > 0) {
+        if (f.line_rule[0] && strcmp(f.line_rule, "auto") != 0)
+            css_twips(css, sizeof(css), &n, "line-height", f.line);
+        else if (f.line % 240 == 0)
+            n += (size_t)snprintf(css + n, sizeof(css) - n, "line-height:%d;",
+                                  f.line / 240);
+        else
+            n += (size_t)snprintf(css + n, sizeof(css) - n, "line-height:%.3f;",
+                                  f.line / 240.0);
+    }
+
+    if (css[0])
+        hb_printf(c->out, " style=\"%s\"", css);
 }
 
 /* Lo sfondo della cella e' indispensabile per le righe di intestazione:
@@ -400,7 +600,7 @@ static void open_para(wml_ctx *c)
         hb_printf(c->out, "<h%d", c->heading);
     else
         hb_puts(c->out, "<p");
-    emit_align(c);
+    emit_para_style(c);
     hb_puts(c->out, ">");
     c->para_tag_open = 1;
 }
@@ -418,7 +618,7 @@ static void close_para(wml_ctx *c)
             hb_printf(c->out, "<h%d", c->heading);
         else
             hb_puts(c->out, "<p");
-        emit_align(c);
+        emit_para_style(c);
         if (c->heading >= 1 && c->heading <= 6)
             hb_printf(c->out, ">&#160;</h%d>", c->heading);
         else
@@ -439,20 +639,33 @@ static void close_para(wml_ctx *c)
     c->heading = 0;
 }
 
+/* Dimensione effettiva del run: w:sz diretto > stile carattere (w:rStyle).
+ * Se lo stile carattere non definisce w:sz si lascia 0, cosi' il run eredita
+ * la font-size eventualmente gia' emessa sul paragrafo. */
+static int run_size_half(const wml_ctx *c)
+{
+    if (c->size_half > 0)
+        return c->size_half;
+    return resolve_size_half(c->styles, c->rstyle, 0);
+}
+
 static void open_run(wml_ctx *c)
 {
+    int sz;
+
     if (!c->in_run || c->run_open || c->skip)
         return;
 
-    if (c->color_on || c->size_half > 0) {
+    sz = run_size_half(c);
+    if (c->color_on || sz > 0 || c->bg_on) {
         hb_puts(c->out, "<span style=\"");
+        if (c->bg_on)
+            hb_printf(c->out, "background-color:#%s;", c->bg);
         if (c->color_on)
             hb_printf(c->out, "color:#%s;", c->color);
-        if (c->size_half > 0) {
+        if (sz > 0) {
             /* half points -> px: pt = sz/2; px = pt * 96 / 72 = sz*2/3 */
-            int px = (c->size_half * 2 + 1) / 3;
-            if (px > 0)
-                hb_printf(c->out, "font-size:%dpx;", px);
+            hb_printf(c->out, "font-size:%.2fpx;", sz * 2.0 / 3.0);
         }
         hb_puts(c->out, "\">");
     }
@@ -475,7 +688,7 @@ static void close_run(wml_ctx *c)
         hb_puts(c->out, "</em>");
     if (c->bold)
         hb_puts(c->out, "</strong>");
-    if (c->color_on || c->size_half > 0)
+    if (c->color_on || run_size_half(c) > 0 || c->bg_on)
         hb_puts(c->out, "</span>");
     c->run_open = 0;
 }
@@ -485,7 +698,10 @@ static void reset_run(wml_ctx *c)
     c->bold = c->italic = c->underline = 0;
     c->color_on = 0;
     c->color[0] = 0;
+    c->bg_on = 0;
+    c->bg[0] = 0;
     c->size_half = 0;
+    c->rstyle[0] = 0;
     c->run_open = 0;
 }
 
@@ -684,6 +900,42 @@ static void emit_image_rel(wml_ctx *c, const char *rid, int px_w, int block)
     free(blob);
 }
 
+/* Valore esadecimale RGB a 6 cifre? */
+static int hex6_ok(const char *val)
+{
+    int k;
+
+    if (!val || strlen(val) != 6)
+        return 0;
+    for (k = 0; k < 6; k++) {
+        char ch = val[k];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+              (ch >= 'A' && ch <= 'F')))
+            return 0;
+    }
+    return 1;
+}
+
+/* Nome di w:highlight -> colore RGB usato da Word; NULL se sconosciuto. */
+static const char *highlight_hex(const char *name)
+{
+    static const struct { const char *name, *hex; } map[] = {
+        {"black", "000000"}, {"blue", "0000FF"}, {"cyan", "00FFFF"},
+        {"green", "00FF00"}, {"magenta", "FF00FF"}, {"red", "FF0000"},
+        {"yellow", "FFFF00"}, {"white", "FFFFFF"},
+        {"darkBlue", "000080"}, {"darkCyan", "008080"},
+        {"darkGreen", "008000"}, {"darkMagenta", "800080"},
+        {"darkRed", "800000"}, {"darkYellow", "808000"},
+        {"darkGray", "808080"}, {"lightGray", "C0C0C0"}
+    };
+    int i;
+
+    for (i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++)
+        if (strcmp(name, map[i].name) == 0)
+            return map[i].hex;
+    return NULL;
+}
+
 static void handle_tag(wml_ctx *c, const xtok *t)
 {
     /* text-bearing leaf tags handled before the generic dispatch */
@@ -706,6 +958,72 @@ static void handle_tag(wml_ctx *c, const xtok *t)
     }
     if (c->capture)
         return; /* no nested tags inside w:t */
+
+    /* w:sdt: content control. A <w:sdtContent> degli SDT block-level
+     * (non dentro un paragrafo) emette <div class="<tag>" id="<alias>">
+     * (alias in minuscolo ASCII), chiusa alla fine di sdtContent; gli
+     * SDT inline non producono markup, il testo resta nel paragrafo. */
+    if (xname_is_w(t, "sdt")) {
+        if (t->closing) {
+            if (c->sdt_depth > 0) {
+                c->sdt_depth--;
+                if (c->sdt[c->sdt_depth].div_open)
+                    hb_puts(c->out, "</div>");
+            }
+            return;
+        }
+        if (!t->self_closing && c->sdt_depth < 16) {
+            wml_sdt_frame *f = &c->sdt[c->sdt_depth++];
+            memset(f, 0, sizeof(*f));
+            f->block = !c->in_para;
+        }
+        return;
+    }
+    if (c->sdt_depth > 0) {
+        wml_sdt_frame *f = &c->sdt[c->sdt_depth - 1];
+        if (xname_is_w(t, "sdtPr")) {
+            f->in_pr = t->closing ? 0 : 1;
+            return;
+        }
+        if (f->in_pr) {
+            char val[64];
+            if (!t->closing && xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val))) {
+                if (xname_is_w(t, "tag"))
+                    snprintf(f->tag, sizeof(f->tag), "%s", val);
+                else if (xname_is_w(t, "alias")) {
+                    char *p;
+                    for (p = val; *p; p++)
+                        if (*p >= 'A' && *p <= 'Z')
+                            *p = (char)(*p - 'A' + 'a');
+                    snprintf(f->alias, sizeof(f->alias), "%s", val);
+                }
+            }
+            return;
+        }
+        if (xname_is_w(t, "sdtContent")) {
+            if (!t->closing) {
+                if (f->block && !f->div_open && (f->tag[0] || f->alias[0])) {
+                    hb_puts(c->out, "<div");
+                    if (f->tag[0]) {
+                        hb_puts(c->out, " class=\"");
+                        hb_escape(c->out, f->tag, strlen(f->tag));
+                        hb_putc(c->out, '"');
+                    }
+                    if (f->alias[0]) {
+                        hb_puts(c->out, " id=\"");
+                        hb_escape(c->out, f->alias, strlen(f->alias));
+                        hb_putc(c->out, '"');
+                    }
+                    hb_puts(c->out, ">");
+                    f->div_open = 1;
+                }
+            } else if (f->div_open) {
+                hb_puts(c->out, "</div>");
+                f->div_open = 0;
+            }
+            return;
+        }
+    }
 
     /* mc:AlternateContent: elabora mc:Choice, ignora mc:Fallback (resa VML
      * alternativa dello stesso oggetto: senza skip le immagini verrebbero
@@ -869,6 +1187,7 @@ static void handle_tag(wml_ctx *c, const xtok *t)
             c->heading = 0;
             c->jc[0] = 0;
             c->style_id[0] = 0;
+            wml_para_fmt_init(&c->fmt);
             c->ppr = 0;
             c->rpr = 0;
             c->in_run = 0;
@@ -941,8 +1260,6 @@ static void handle_tag(wml_ctx *c, const xtok *t)
                 c->heading = val[7] - '0';
             else if (strcmp(val, "Title") == 0)
                 c->heading = 1;
-            else if (strcmp(val, "Subtitle") == 0)
-                c->heading = 2;
         }
         return;
     }
@@ -953,6 +1270,15 @@ static void handle_tag(wml_ctx *c, const xtok *t)
         if (!xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val)))
             strcpy(val, "left");
         snprintf(c->jc, sizeof(c->jc), "%s", val);
+        return;
+    }
+
+    if (xname_is_w(t, "spacing") && c->ppr && !c->rpr && !t->closing) {
+        parse_spacing(t, &c->fmt);
+        return;
+    }
+    if (xname_is_w(t, "ind") && c->ppr && !c->rpr && !t->closing) {
+        parse_ind(t, &c->fmt);
         return;
     }
 
@@ -968,6 +1294,12 @@ static void handle_tag(wml_ctx *c, const xtok *t)
     }
 
     if (c->rpr == 1) {
+        if (xname_is_w(t, "rStyle") && !t->closing) {
+            char val[64];
+            if (xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val)))
+                snprintf(c->rstyle, sizeof(c->rstyle), "%s", val);
+            return;
+        }
         if (xname_is_w(t, "b")) {
             if (!t->closing) c->bold = truthy(t);
             return;
@@ -1002,6 +1334,31 @@ static void handle_tag(wml_ctx *c, const xtok *t)
             char val[16];
             if (xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val)))
                 c->size_half = atoi(val);
+            return;
+        }
+        if (xname_is_w(t, "highlight") && !t->closing) {
+            char val[24];
+            if (xattr(t->attrs, t->attrs_len, "w:val", val, sizeof(val))) {
+                const char *hex = highlight_hex(val);
+                if (hex) {
+                    snprintf(c->bg, sizeof(c->bg), "%s", hex);
+                    c->bg_on = 1;
+                } else if (strcmp(val, "none") == 0) {
+                    c->bg[0] = 0;
+                    c->bg_on = 0;
+                }
+            }
+            return;
+        }
+        if (xname_is_w(t, "shd") && !t->closing) {
+            /* sfondo del testo (w:shd dentro w:rPr), es. testo evidenziato
+             * con "Colore sfondo testo" invece di w:highlight */
+            char val[16];
+            if (xattr(t->attrs, t->attrs_len, "w:fill", val, sizeof(val)) &&
+                strcmp(val, "auto") != 0 && hex6_ok(val)) {
+                snprintf(c->bg, sizeof(c->bg), "%s", val);
+                c->bg_on = 1;
+            }
             return;
         }
     }
