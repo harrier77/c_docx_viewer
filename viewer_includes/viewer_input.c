@@ -41,10 +41,9 @@ static void viewer_on_size(HWND hwnd, WPARAM wp, LPARAM lp)
      * con in_draw=1 e senza EndDraw (stato sporco). */
     if (g_doc && !g_load_active) {
         /* Update justification width on page size change */
-        int justification_w = LAY->page_w - 2 * LAYOUT_VISUAL_PADDING_X;
-        if (justification_w > 0)
-            ld_set_justification_width(g_doc, justification_w);
         int content_w = layout_content_width();
+        if (content_w > 0)
+            ld_set_justification_width(g_doc, content_w);
         /* Il layout viene rifatto dal worker: la UI non si blocca.
          * Durante il render il paint mostra solo lo sfondo. */
         /* Soglia 2px per evitare render spuri su resize minimi (es. WM_SIZE iniziale) */

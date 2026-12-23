@@ -407,9 +407,9 @@ static void apply_loaded_doc(unsigned id, void *doc)
 
         /* Set visual padding so layout box is centered inside visual box */
         ld_set_visual_padding(g_doc, LAYOUT_VISUAL_PADDING_X, LAYOUT_VISUAL_MARGIN_Y);
-        /* Set fixed justification width = paintable width (viewport - 2*visual_padding)
-         * This keeps justified text stable when LAYOUT_PADDING_X changes. */
-        int justification_w = LAY->page_w - 2 * LAYOUT_VISUAL_PADDING_X;
+        /* Allinea justification_width a layout_content_width() cosi' il testo
+         * giustificato non sborda oltre la larghezza effettiva di layout. */
+        int justification_w = layout_content_width();
         if (justification_w > 0)
             ld_set_justification_width(g_doc, justification_w);
 

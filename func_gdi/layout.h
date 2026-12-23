@@ -9,8 +9,8 @@
 
 #include <windows.h>
 
-/* Geometria della pagina (ex docxview_new.c) */
-#define PAGE_MAX_W        800
+/* Geometria della pagina (ex docxview_new.c) 800 va bene solo per A4, per letter mettere 816*/
+#define PAGE_MAX_W        916
 #define PAGE_DESK_MARGIN   24
 #define PAGE_TOP_GAP       20
 /* Gap inferiore pagina (default). 0 = nessun gap (usato dalla modale). */
@@ -20,7 +20,7 @@
 #define PAGE_SHADOW_OFF     4
 
 /* Padding: valori legati tra loro, non cambiare uno senza gli altri. (es: 190, 18,6)*/
-#define LAYOUT_PADDING_X_DEFAULT   200   /* default; runtime adjust possible (Layout.padding_x) */
+#define LAYOUT_PADDING_X_DEFAULT   0     /* default; litedocx applica gia' i margini w:pgMar su <body> */
 #define LAYOUT_VISUAL_PADDING_X   1
 #define LAYOUT_VISUAL_MARGIN_Y     6
 /* Padding superiore valido SOLO per la finestra modale di anteprima. */

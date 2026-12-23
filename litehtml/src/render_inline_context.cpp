@@ -247,24 +247,18 @@ litehtml::pixel_t litehtml::render_item_inline_context::new_box(const std::uniqu
     // layout_width = layout_w (from ld_render max_width, e.g., page_w - g_layout_padding_x)
     // The layout box (layout_width) should be centered in the visual box (paintable_width)
 
-    // Visual bounds: full paintable width from viewport
-    pixel_t paintable_width = viewport_w > 0 ? pixel_t(viewport_w - 2 * visual_pad_x) : new_pos.width;
-    pixel_t visual_left   = new_pos.left;  // Should be 0 for root
-    pixel_t visual_right  = visual_left + paintable_width;
-    pixel_t visual_width  = paintable_width;
-    
-    // Use justification_width for root block to keep justification stable when layout_padding changes
-    // For nested blocks, use layout_w (which respects the containing block's width)
+    // Use the containing block's real content box width (self_size.render_width),
+    // which already accounts for body padding-left/padding-right (w:pgMar) and
+    // box-sizing:border-box. Previously, overriding layout_width with the global
+    // layout_w/justification_w and adding a hardcoded root_shift_x = 50 ignored
+    // the DOCX page margins and pushed justified lines past the page edge.
     bool is_root = src_el() && (src_el()->tag() == _body_ || !src_el()->parent());
-    pixel_t layout_width  = (is_root && justification_w > 0) ? pixel_t(justification_w) : (layout_w > 0 ? pixel_t(layout_w) : self_size.render_width);
-    
-    // Per il root block, centriamo il layout box nel visual box
-    pixel_t layout_left   = visual_left + (visual_width - layout_width) / 2;
-    if (is_root)
-    {
-        pixel_t root_shift_x = 50; /* <-- Spostamento a destra della root senza restringere la larghezza */
-        layout_left += root_shift_x;
-    }
+    pixel_t paintable_width = (pixel_t)self_size.render_width;
+    pixel_t visual_left     = new_pos.left;
+    pixel_t visual_right    = visual_left + paintable_width;
+    pixel_t visual_width    = paintable_width;
+    pixel_t layout_width    = paintable_width;
+    pixel_t layout_left     = visual_left;
 
     // ------------------------------------------------------------------
     // REGRESSION WARNING: this bug was fixed once and silently came back.

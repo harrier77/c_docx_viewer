@@ -202,7 +202,16 @@ namespace litedocx
         {
             return 0;
         }
-        return (half * 2 + 2) / 3;
+        return (half * 2 + 1) / 3;
+    }
+
+    inline double half_point_to_px_exact(int half)
+    {
+        if(half <= 0)
+        {
+            return 0.0;
+        }
+        return half * 2.0 / 3.0;
     }
 
     inline int emu_to_px(long long emu)

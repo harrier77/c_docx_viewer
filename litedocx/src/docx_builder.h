@@ -227,7 +227,7 @@ namespace litedocx
             if(!r.color.empty()) css += "color:#" + r.color + ";";
             if(!r.highlight.empty()) css += "background-color:#" + r.highlight + ";";
             else if(!r.shading.empty()) css += "background-color:#" + r.shading + ";";
-            if(r.size_half > 0) { char b[32]; std::snprintf(b, sizeof(b), "font-size:%dpx;", half_point_to_px(r.size_half)); css += b; }
+            if(r.size_half > 0) { char b[32]; std::snprintf(b, sizeof(b), "font-size:%.2fpx;", half_point_to_px_exact(r.size_half)); css += b; }
             std::string fam = r.font.empty() ? r.font_theme : r.font;
             if(!fam.empty()) {
                 // escape quotes

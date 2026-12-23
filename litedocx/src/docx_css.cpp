@@ -44,10 +44,10 @@ namespace litedocx
         }
 
         int size_half = model.styles.defaults.run.size_half > 0 ? model.styles.defaults.run.size_half : 22;
-        int size_px   = half_point_to_px(size_half);
-        if(size_px <= 0)
+        double size_px = half_point_to_px_exact(size_half);
+        if(size_px <= 0.0)
         {
-            size_px = 15;
+            size_px = 14.67;
         }
 
         /* -----------------------------------------------------------------
@@ -64,9 +64,9 @@ namespace litedocx
          * ----------------------------------------------------------------- */
         char buf[1024];
         std::snprintf(buf, sizeof(buf),
-                      "html,body{margin:0;padding:0;}\n"
-                      "body{color:#000000;background:#ffffff;font-family:%s,\"Segoe UI\",Arial,sans-serif;"
-                      "font-size:%dpx;line-height:normal;}\n"
+                      "html{margin:0;padding:0;}\n"
+                      "body{box-sizing:border-box;margin:0;color:#000000;background:#ffffff;font-family:%s,\"Segoe UI\",Arial,sans-serif;"
+                      "font-size:%.2fpx;line-height:normal;}\n"
                       "p{margin:0;padding:0;line-height:normal;}\n"
                       "div{margin:0;padding:0;}\n"
                       "span{white-space:normal;}\n"

@@ -301,12 +301,18 @@ namespace litedocx
         TLOG("DocxBuilder parse_section took %.2f ms\n", (double)(_tb.QuadPart-_ta.QuadPart)*1000.0/(double)_f.QuadPart);
 
         std::string body_css;
+        int ml_px = twip_to_px(m_model.section.margin_l_tw);
+        int mr_px = twip_to_px(m_model.section.margin_r_tw);
+        /* Con box-sizing:border-box su body (docx_css.cpp), width = larghezza
+         * totale della pagina (come in css.c per l'export HTML). */
+        if(m_page_w_px > 0)
+            add_px(body_css, "width", m_page_w_px);
         add_px(body_css, "padding-top", twip_to_px(m_model.section.margin_t_tw));
         /* Ripristiniamo i margini originali del documento Word per il padding del body,
          * così il testo riacquista il suo posizionamento naturale rispetto alla pagina. */
-        add_px(body_css, "padding-right", twip_to_px(m_model.section.margin_r_tw));
+        add_px(body_css, "padding-right", mr_px);
         add_px(body_css, "padding-bottom", twip_to_px(m_model.section.margin_b_tw));
-        add_px(body_css, "padding-left", twip_to_px(m_model.section.margin_l_tw));
+        add_px(body_css, "padding-left", ml_px);
         body_css += "background:#ffffff;";
         m_body->set_attr("style", body_css.c_str());
 

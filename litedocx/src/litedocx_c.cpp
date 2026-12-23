@@ -758,23 +758,23 @@ namespace
             void*           f = nullptr;
             int             bold = 0;
             int             italic = 0;
+            const int size = static_cast<int>(descr.size + 0.5f);
             if(cb.lh.create_font)
             {
                 bold                = descr.weight >= 700 ? 1 : 0;
                 italic              = descr.style == litehtml::font_style_italic ? 1 : 0;
                 const int underline = (descr.decoration_line & litehtml::text_decoration_line_underline) ? 1 : 0;
                 const int strike    = (descr.decoration_line & litehtml::text_decoration_line_line_through) ? 1 : 0;
-                f = cb.lh.create_font(descr.family.c_str(), static_cast<int>(descr.size), bold, italic, underline, strike, &m);
+                f = cb.lh.create_font(descr.family.c_str(), size, bold, italic, underline, strike, &m);
             }
             if(f)
             {
                 font_key_map[reinterpret_cast<litehtml::uint_ptr>(f)] =
-                    make_font_key(descr.family.c_str(), static_cast<int>(descr.size), bold, italic);
+                    make_font_key(descr.family.c_str(), size, bold, italic);
             }
 
             if(fm)
             {
-                const int size = static_cast<int>(descr.size);
                 fm->font_size   = litehtml::pixel_t(m.font_size ? m.font_size : size);
                 // setta altezza riga NON APPLICATO
                 fm->height      = litehtml::pixel_t(m.height ? m.height : static_cast<int>(size * 1.35));
