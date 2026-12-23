@@ -32,7 +32,7 @@ static IDWriteFactory *g_dwrite_factory = NULL;
 /* Font cache key for deduplication */
 typedef struct FontCacheEntry {
     char        *family;
-    int          size;
+    float        size;   /* CSS px, frazionario (es. 18.67 per 14pt) */
     int          bold;
     int          italic;
     int          underline;
@@ -57,7 +57,7 @@ typedef struct DwFontHandle {
     float        x_height;
     int          underline;
     int          strike;
-    int          size_px;
+    float        size_px;   /* CSS px, frazionario */
     /* Copia leggera dell'identita' del font: il caret la usa per ricostruire
      * un layout DirectWrite senza conservare il puntatore al font della DLL. */
     char         family[64];

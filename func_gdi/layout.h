@@ -9,8 +9,15 @@
 
 #include <windows.h>
 
-/* Geometria della pagina (ex docxview_new.c) 800 va bene solo per A4, per letter mettere 816*/
-#define PAGE_MAX_W        916
+/* Default page width (px @96dpi, Letter) used before any document is loaded
+ * or when it declares an invalid width. Once a document is open, the real
+ * width comes from ld_page_width() (the DOCX w:pgSz: A4 -> 794, Letter ->
+ * 816) via layout_set_page_width(). Do NOT turn this into a fixed layout cap:
+ * a fixed ceiling cannot distinguish A4 from Letter. */
+#define PAGE_DEFAULT_W    816
+/* Absolute safety ceiling: prevents an anomalous w:pgSz (e.g. a huge custom
+ * size) from producing a page wider than any reasonable viewport. */
+#define PAGE_MAX_W        1600
 #define PAGE_DESK_MARGIN   24
 #define PAGE_TOP_GAP       20
 /* Gap inferiore pagina (default). 0 = nessun gap (usato dalla modale). */
@@ -43,6 +50,9 @@ typedef struct Layout
     double pan_rem_x;       /* resto frazionario del pan (px di layout) */
     double pan_rem_y;
     int    padding_x;       /* padding orizzontale di layout (ex LAYOUT_PADDING_X, default 143) */
+    int    page_cap_w;      /* larghezza nativa pagina del documento (px @96dpi);
+                               PAGE_MAX_W e' solo il tetto: page_w = min(page_cap_w,
+                               cw - 2*PAGE_DESK_MARGIN) con i fallback di compute_page */
 } Layout;
 
 /* Vista indipendente usata dal disegno del documento.
@@ -67,6 +77,16 @@ Layout *layout_get(void);
 void layout_init(int cw, int ch);
 void layout_resize(int cw, int ch);
 void layout_set_zoom(double zoom);
+
+/* Imposta la larghezza nativa della pagina del documento appena caricato
+ * (px @96dpi da ld_page_width(), es. A4=794, Letter=816) e ricalcola
+ * page_w/page_x/page_left_doc con gli stessi clamp di layout_resize().
+ * Valori <= 0 ricadono su PAGE_DEFAULT_W; valori enormi sono limitati a
+ * PAGE_MAX_W. Da chiamare DOPO aver assegnato g_doc e PRIMA di
+ * layout_content_width()/request_render(), cosi' il primo layout usa gia'
+ * la larghezza del documento. Lo zoom resta separato (e' applicato da
+ * layout_content_width()), quindi qui va il valore non scalato. */
+void layout_set_page_width(int px);
 
 /* Padding orizzontale di layout (ex #define LAYOUT_PADDING_X): modificabile a
  * runtime e condiviso da tutte le viste (Layout globale). La larghezza di

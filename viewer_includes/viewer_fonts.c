@@ -5,7 +5,7 @@
  * condivide tipi, macro e stato globale definiti nel file principale.
  */
 
-static FontCacheEntry *font_cache_find(const char *family, int size, int bold,
+static FontCacheEntry *font_cache_find(const char *family, float size, int bold,
                                        int italic, int underline, int strike)
 {
     FontCacheEntry *e = g_font_cache;
@@ -20,7 +20,7 @@ static FontCacheEntry *font_cache_find(const char *family, int size, int bold,
     return NULL;
 }
 
-static FontCacheEntry *font_cache_add(const char *family, int size, int bold,
+static FontCacheEntry *font_cache_add(const char *family, float size, int bold,
                                       int italic, int underline, int strike,
                                       IDWriteTextFormat *format,
                                       IDWriteFontFace *font_face,
@@ -110,7 +110,7 @@ static void resolve_font_family(const char *fam, char *out, size_t out_size)
     if (!out[0]) lstrcpynA(out, "Aptos", (int)out_size);
 }
 
-static void *cb_create_font(const char *fam, int size, int bold, int italic,
+static void *cb_create_font(const char *fam, float size, int bold, int italic,
                             int underline, int strike, lh_font_metrics *fm)
 {
     WCHAR *wfam = NULL;
@@ -131,7 +131,7 @@ static void *cb_create_font(const char *fam, int size, int bold, int italic,
     if (size < 6) size = 6;
     px_size = (float)size;
 
-    DLOG("[FONT_CREATE] fam='%s' size=%d bold=%d italic=%d underline=%d strike=%d\n",
+    DLOG("[FONT_CREATE] fam='%s' size=%.2f bold=%d italic=%d underline=%d strike=%d\n",
             family, size, bold, italic, underline, strike);
 
     /* Check cache first */
@@ -252,15 +252,15 @@ static void *cb_create_font(const char *fam, int size, int bold, int italic,
          * Nessun moltiplicatore: l'interlinea "singola" del DOCX corrisponde
          * all'altezza naturale della riga del font (CSS line-height:normal). */
         float height_f = handle->ascent + handle->descent + handle->line_gap;
-        fm->font_size   = size;
+        fm->font_size   = (int)(size + 0.5f);
         fm->height = (int)(height_f + 0.5f);
         fm->ascent = (int)(handle->ascent + 0.5f);
         fm->descent = (int)(handle->descent + 0.5f);
         fm->x_height = (int)(x_height + 0.5f);
         fm->ch_width = (int)(px_size * 0.6f);  /* approximate average char width */
         fm->draw_spaces = (italic || underline || strike) ? 1 : 0;
-        fm->sub_shift   = size / 5;
-        fm->super_shift = size / 3;
+        fm->sub_shift   = (int)(size / 5);
+        fm->super_shift = (int)(size / 3);
     }
 
     return handle;

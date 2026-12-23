@@ -14,7 +14,8 @@ static Layout g_layout = {
     0.0,                /* page_left_doc */
     1.0,                /* view_scale */
     0.0, 0.0,           /* pan_rem_x, pan_rem_y */
-    LAYOUT_PADDING_X_DEFAULT  /* padding_x */
+    LAYOUT_PADDING_X_DEFAULT,  /* padding_x */
+    PAGE_DEFAULT_W      /* page_cap_w */
 };
 
 Layout *layout_get(void)
@@ -25,8 +26,13 @@ Layout *layout_get(void)
 static void layout_compute_page(void)
 {
     int w = g_layout.cw - 2 * PAGE_DESK_MARGIN;
-    if (w > PAGE_MAX_W)
-        w = PAGE_MAX_W;
+    int cap = g_layout.page_cap_w;
+    if (cap < 1)
+        cap = PAGE_DEFAULT_W;
+    if (cap > PAGE_MAX_W)
+        cap = PAGE_MAX_W;
+    if (w > cap)
+        w = cap;
     if (w < 240)
         w = g_layout.cw;
     if (w < 1)
@@ -49,6 +55,17 @@ void layout_resize(int cw, int ch)
 {
     g_layout.cw = cw;
     g_layout.ch = ch;
+    layout_compute_page();
+    g_layout.page_left_doc = (double)g_layout.page_x;
+}
+
+void layout_set_page_width(int px)
+{
+    if (px < 1)
+        px = PAGE_DEFAULT_W;
+    if (px > PAGE_MAX_W)
+        px = PAGE_MAX_W;
+    g_layout.page_cap_w = px;
     layout_compute_page();
     g_layout.page_left_doc = (double)g_layout.page_x;
 }

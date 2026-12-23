@@ -529,7 +529,11 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
 
     font_description descr;
     descr.family               = m_font_family;
-    descr.size                 = std::round(font_size.value());
+    /* CRITICAL: do not round font_size here. Rounding 18.67px (14pt) to 19px
+     * widened glyph advances by ~1.8% in the host renderer and pushed
+     * borderline words to the next line (621px of 624px usable width). The
+     * fractional size must reach create_font() unchanged. */
+    descr.size                 = font_size;
     descr.style                = m_font_style;
     descr.weight               = static_cast<int>(m_font_weight.val());
     descr.decoration_line      = m_text_decoration_line;

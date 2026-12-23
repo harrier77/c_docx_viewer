@@ -185,7 +185,7 @@ static void cache_on_text_run(void *user,
             TextRun *r = para->runs_tail;
             if (r && font_handle) {
                 DwFontHandle *fh = (DwFontHandle *)font_handle;
-                r->font_size = fh->size_px;
+                r->font_size = (int)(fh->size_px + 0.5f);  /* TextRun.font_size e' int (solo caret) */
                 r->bold = fh->bold;
                 r->italic = fh->italic;
                 lstrcpynA(r->family, fh->family, sizeof(r->family));

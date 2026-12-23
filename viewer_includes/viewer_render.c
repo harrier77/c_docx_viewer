@@ -398,7 +398,15 @@ static void apply_loaded_doc(unsigned id, void *doc)
         if (g_doc)
             dispose_doc(g_doc);
         g_doc = doc;
-        g_doc_content_w = g_load_content_w;
+
+        /* CRITICAL: page width comes from the document format (w:pgSz via
+         * ld_page_width: A4=794, Letter=816 px @96dpi), not from a fixed cap.
+         * A fixed ceiling cannot distinguish A4 from Letter and either
+         * stretches A4 or shrinks Letter. This must run right after g_doc is
+         * assigned and before justification width / request_render, so the
+         * first layout already uses the document's own page width. */
+        layout_set_page_width(ld_page_width(g_doc));
+        g_doc_content_w = layout_content_width();
 
         /* Invalida layout cache per nuovo documento */
         if (g_layout_cache) {

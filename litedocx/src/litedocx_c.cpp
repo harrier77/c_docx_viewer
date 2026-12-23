@@ -726,7 +726,7 @@ namespace
 
         std::unordered_map<litehtml::uint_ptr, uint64_t> font_key_map;
 
-        static uint64_t make_font_key(const char* family, int size, int bold, int italic)
+        static uint64_t make_font_key(const char* family, float size, int bold, int italic)
         {
             uint64_t h = 14695981039346656037ULL;
             if (family)
@@ -737,7 +737,8 @@ namespace
                     h *= 1099511628211ULL;
                 }
             }
-            h ^= static_cast<uint64_t>(size) * 0x9e3779b97f4a7c15ULL;
+            /* Size is fractional: hash it in centipixels so 18.67 and 19 differ. */
+            h ^= static_cast<uint64_t>(size * 100.0f + 0.5f) * 0x9e3779b97f4a7c15ULL;
             h ^= static_cast<uint64_t>((bold ? 1 : 0) | (italic ? 2 : 0)) << 32;
             h ^= h >> 33;
             h *= 0xff51afd7ed558ccdULL;
@@ -758,7 +759,12 @@ namespace
             void*           f = nullptr;
             int             bold = 0;
             int             italic = 0;
-            const int size = static_cast<int>(descr.size + 0.5f);
+            /* CRITICAL: the fractional size (e.g. 14pt -> 18.67px) must reach
+             * the host unrounded. Rounding to 19px widened glyph advances
+             * ~1.8% and pushed borderline words (621px of 624px usable) to
+             * the next line. See also css_properties.cpp (litehtml), where
+             * descr.size must not be rounded either. */
+            const float size = descr.size.value() > 0.0f ? descr.size.value() : 1.0f;
             if(cb.lh.create_font)
             {
                 bold                = descr.weight >= 700 ? 1 : 0;

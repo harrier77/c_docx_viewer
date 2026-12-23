@@ -254,10 +254,13 @@ namespace litedocx
             std::string f = n->attr("w:ascii");
             if(f.empty())
                 f = n->attr("w:hAnsi");
-            if(f.empty())
-                f = n->attr("w:cs");
-            if(f.empty())
-                f = n->attr("w:eastAsia");
+            /* CRITICAL: no fallback to w:cs/w:eastAsia for Latin text. In OOXML
+             * those are the complex-script/CJK fonts. Using them here made
+             * Latin runs inherit the base style's cs font (e.g. "Lucida Sans"
+             * from normal1) instead of the defaults' Latin font (e.g. Times
+             * New Roman), widening runs and pushing words to the next line.
+             * If ascii/hAnsi are absent, leave out.font empty: the inherited
+             * value from the style chain wins, as in Word. */
             if(!f.empty())
                 out.font = f;
             std::string th = n->attr("w:asciiTheme");

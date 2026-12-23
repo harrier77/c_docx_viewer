@@ -61,8 +61,11 @@ typedef struct lh_media_features
  */
 typedef struct lh_callbacks
 {
-    /* Return a font handle; fill *fm with metrics (may be NULL). */
-    void* (*create_font)(const char* family, int size, int bold, int italic, int underline, int strike,
+    /* Return a font handle; fill *fm with metrics (may be NULL).
+     * size is the CSS font-size in px and is FRACTIONAL (e.g. 14pt = 18.67px):
+     * hosts must create the font at exactly this size, because rounding it
+     * changes glyph advances by ~2% and can move words across line breaks. */
+    void* (*create_font)(const char* family, float size, int bold, int italic, int underline, int strike,
                          lh_font_metrics* fm);
     void (*delete_font)(void* font);
     int (*text_width)(const char* text, void* font);
